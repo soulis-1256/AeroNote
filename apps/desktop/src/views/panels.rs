@@ -302,6 +302,7 @@ fn render_vault_gate_body(
 fn build_peer_sync_spec(
     store: &Entity<AppStore>,
     peer_id: &PeerId,
+    online: bool,
     theme: &OrbitTheme,
     open: bool,
     time: f32,
@@ -322,15 +323,23 @@ fn build_peer_sync_spec(
         toggle_id: SharedString::from(format!("sync-peer-menu-{suffix}")),
         primary_icon: "sync",
         primary_label: Some(SharedString::from("Sync")),
-        primary_tooltip: Some("Sync now"),
+        primary_tooltip: Some(if online {
+            "Sync now"
+        } else {
+            "Check if device is online"
+        }),
         height: 34.0,
         expanded_width: 162.0,
         direction: MorphDirection::Down,
         open,
         time,
-        bg: theme.accent,
-        hover_bg: theme.accent_hover,
-        fg: theme.on_accent,
+        bg: if online { theme.accent } else { theme.soft },
+        hover_bg: if online {
+            theme.accent_hover
+        } else {
+            theme.hover
+        },
+        fg: if online { theme.on_accent } else { theme.ink },
         on_primary: Rc::new(move |_, cx| {
             let pid = pid_primary.clone();
             store_primary.update(cx, |s, cx| {
@@ -409,6 +418,7 @@ pub fn render_sync_panel(
         _ => None,
     };
 
+    let is_error = matches!(sync_state, SyncState::Error { .. });
     let status_text = match &sync_state {
         SyncState::Syncing { peer_name } => {
             format!("Syncing with {}…", peer_name.as_deref().unwrap_or("device"))
@@ -417,13 +427,31 @@ pub fn render_sync_panel(
         SyncState::Idle | SyncState::Completed { .. } => {
             if sync_running {
                 local_ip.as_ref().map_or_else(
-                    || "Ready on local network".to_owned(),
+                    || "Ready on your network".to_owned(),
                     |ip| format!("Ready · {ip}"),
                 )
             } else {
-                "Local sync is off".to_owned()
+                "Sync is off".to_owned()
             }
         }
+    };
+    let status_dot_color = match &sync_state {
+        SyncState::Error { .. } => theme.danger,
+        SyncState::Syncing { .. } => theme.accent,
+        SyncState::Idle | SyncState::Completed { .. } => {
+            if sync_running {
+                theme.good
+            } else {
+                theme.frame
+            }
+        }
+    };
+    let status_text_color = if is_error {
+        theme.danger
+    } else if matches!(sync_state, SyncState::Syncing { .. }) {
+        theme.ink
+    } else {
+        theme.muted
     };
 
     let paired_peers: Vec<_> = peers.iter().filter(|p| p.paired).cloned().collect();
@@ -431,6 +459,7 @@ pub fn render_sync_panel(
 
     let store_toggle = store.clone();
     let store_copy_id = store.clone();
+    let store_clear_err = store.clone();
     let store_qr = store.clone();
     let store_sync_all = store.clone();
 
@@ -572,20 +601,32 @@ pub fn render_sync_panel(
                                                     .h(px(7.0))
                                                     .rounded_full()
                                                     .flex_none()
-                                                    .bg(if sync_running {
-                                                        theme.good
-                                                    } else {
-                                                        theme.frame
-                                                    }),
+                                                    .bg(status_dot_color),
                                             )
                                             .child(
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
                                                     .text_size(px(12.0))
-                                                    .text_color(theme.muted)
+                                                    .text_color(status_text_color)
                                                     .child(status_text),
-                                            ),
+                                            )
+                                            .when(is_error, |row| {
+                                                row.child(icon_btn_tip(
+                                                    "sync-dismiss-error",
+                                                    "close",
+                                                    "Dismiss",
+                                                    20.0,
+                                                    12.0,
+                                                    theme.danger,
+                                                    None,
+                                                    theme.danger_bg,
+                                                    move |_, _, cx| {
+                                                        store_clear_err
+                                                            .update(cx, AppStore::clear_sync_error);
+                                                    },
+                                                ))
+                                            }),
                                     ),
                             ),
                     )
@@ -674,6 +715,7 @@ pub fn render_sync_panel(
                 let spec = build_peer_sync_spec(
                     store,
                     &peer.id,
+                    peer.online,
                     theme,
                     is_this_open,
                     if overlay_active {
@@ -692,26 +734,48 @@ pub fn render_sync_panel(
                 let pid_info = peer.id.clone();
                 let store_unpair = store.clone();
                 let pid_unpair = peer.id.clone();
+                let sync_tip = if peer.online {
+                    format!("Sync with {}", peer.name)
+                } else {
+                    format!("Check if {} is online", peer.name)
+                };
 
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .child(pill_btn(
-                        SharedString::from(format!("studio-sync-peer-{suffix}")),
-                        "Sync",
-                        Some("sync"),
-                        34.0,
-                        theme.accent,
-                        theme.on_accent,
-                        None,
-                        theme.accent_hover,
-                        move |_, _, cx| {
-                            let pid = pid_sync.clone();
-                            store_sync.update(cx, |s, cx| s.sync_with_peer(pid, cx));
-                        },
-                    ))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("studio-sync-tip-{suffix}")))
+                            .orbit_tooltip(sync_tip)
+                            .child(pill_btn(
+                                SharedString::from(format!("studio-sync-peer-{suffix}")),
+                                "Sync",
+                                Some("sync"),
+                                34.0,
+                                if peer.online {
+                                    theme.accent
+                                } else {
+                                    theme.soft
+                                },
+                                if peer.online {
+                                    theme.on_accent
+                                } else {
+                                    theme.muted
+                                },
+                                None,
+                                if peer.online {
+                                    theme.accent_hover
+                                } else {
+                                    theme.hover
+                                },
+                                move |_, _, cx| {
+                                    let pid = pid_sync.clone();
+                                    store_sync.update(cx, |s, cx| s.sync_with_peer(pid, cx));
+                                },
+                            )),
+                    )
                     .child(icon_btn_tip(
                         SharedString::from(format!("studio-info-peer-{suffix}")),
                         "info",
@@ -850,29 +914,17 @@ pub fn render_sync_panel(
 
     content = content.child(settings_section("Paired Devices", paired_col, theme));
 
-    // 3. Quiet ambient Nearby on your network section - lightweight outlined container (clearly secondary!)
-    let mut nearby_group = div()
-        .w_full()
-        .rounded(px(18.0))
-        .bg(theme.surface)
-        .border_1()
-        .border_color(theme.line)
-        .overflow_hidden()
-        .flex()
-        .flex_col();
-    if discovered_peers.is_empty() {
-        nearby_group = nearby_group.child(
-            div()
-                .p(px(14.0))
-                .text_size(px(12.5))
-                .text_color(theme.muted)
-                .child(if sync_running {
-                    "Looking for devices on your local network…"
-                } else {
-                    "Turn on local sync above to find nearby devices."
-                }),
-        );
-    } else {
+    // 3. Quiet ambient Nearby on your network section - only shown when unpaired devices are found.
+    if !discovered_peers.is_empty() {
+        let mut nearby_group = div()
+            .w_full()
+            .rounded(px(18.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.line)
+            .overflow_hidden()
+            .flex()
+            .flex_col();
         for (idx, peer) in discovered_peers.into_iter().enumerate() {
             let store_pair = store.clone();
             let target_id = peer.id.as_str().to_owned();
@@ -960,13 +1012,13 @@ pub fn render_sync_panel(
                     )),
             );
         }
-    }
 
-    content = content.child(settings_section(
-        "Nearby on your network",
-        nearby_group,
-        theme,
-    ));
+        content = content.child(settings_section(
+            "Nearby on your network",
+            nearby_group,
+            theme,
+        ));
+    }
 
     div()
         .id("sync-panel-scroll")
@@ -1873,7 +1925,7 @@ pub fn render_settings_panel(
         .child(settings_section("Storage", storage, theme))
         .child(settings_section("Window & Tray", window_tray, theme))
         .child(settings_section("Private Notes", vault_sec, theme))
-        .child(settings_section("Local Sync", lan_sec, theme));
+        .child(settings_section("Sync", lan_sec, theme));
 
     div()
         .id("settings-panel-scroll")
@@ -2022,7 +2074,8 @@ pub fn render_active_dialog(
         let time = inputs.menus.peer_sync_time;
         if open || time > 0.0 {
             let anchor = inputs.menus.peer_anchor(&pid);
-            let spec = build_peer_sync_spec(store, &pid, theme, open, time);
+            let peer_online = store.read(cx).peers.iter().any(|p| p.id == pid && p.online);
+            let spec = build_peer_sync_spec(store, &pid, peer_online, theme, open, time);
             return render_anchored_morph_overlay(
                 &spec,
                 &anchor,
@@ -2047,8 +2100,10 @@ pub fn render_active_dialog(
     };
     match dialog {
         ActiveDialog::TagFilterMenu => {
-            let tags = store.read(cx).tags.clone();
-            let active_tag = store.read(cx).tag_filter.clone();
+            let (tags, active_tag, tab, in_vault) = {
+                let s = store.read(cx);
+                (s.tags.clone(), s.tag_filter.clone(), s.tab, s.in_vault)
+            };
             let store_all = store.clone();
 
             let mut menu = dropdown_card(theme)
@@ -2065,7 +2120,7 @@ pub fn render_active_dialog(
                 )
                 .child(dropdown_item(
                     "tag-filter-all",
-                    "All notes",
+                    super::all_notes_filter_label(tab, in_vault),
                     "grid",
                     if active_tag.is_none() {
                         theme.accent

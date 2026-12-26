@@ -15,15 +15,16 @@ use crate::markdown::FormatAction;
 use crate::store::{
     ActiveDialog, AppStore, EditorViewMode, NavDestination, NoteTab, format_relative_time,
 };
-use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
+use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
 use crate::views::morph_button::{
     MorphDirection, MorphMenuItem, MorphingSplitButtonSpec, render_anchored_morph_overlay,
     render_anchored_morph_rest, render_floating_morph_button,
 };
 use crate::views::motion::{
-    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, NoteCard, SmoothScroll, Transition,
-    TypingMotion, entrance, install_editor_scrollbar, reveal,
+    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, NoteCard,
+    SearchBarColors, SmoothScroll, Transition, TypingMotion, entrance, install_editor_scrollbar,
+    reveal,
 };
 use crate::views::panels::{
     render_active_dialog, render_mcp_panel, render_settings_panel, render_sync_panel,
@@ -33,8 +34,8 @@ use crate::views::tooltip::{
 };
 use crate::views::{
     ModalInputs, active_formats_for_editor, apply_format_action, archive_button,
-    create_markdown_editor, empty_notes, handle_dropped_paths, handle_editor_paste, icon_btn,
-    icon_btn_tip, install_editor_keystroke_interceptor, menu_chevron, orbit_icon, orbit_mark,
+    create_markdown_editor, empty_notes, handle_dropped_paths, handle_editor_paste, icon_btn_tip,
+    install_editor_keystroke_interceptor, menu_chevron, orbit_icon, orbit_mark,
     pick_and_attach_images, render_bulk_bar, render_editor_tag_chip,
     render_inline_conflict_preview, render_markdown_preview, render_mode_toggle,
     render_resolve_conflict_bar, render_toast, sync_smooth_caret_theme, update_editor_theme,
@@ -56,6 +57,8 @@ pub struct CompactView {
     synced_revision: u64,
     synced_dark: bool,
     synced_search: String,
+    synced_search_placeholder: String,
+    synced_body_placeholder: &'static str,
     list_scroll: ScrollHandle,
     list_scope: Option<(NoteTab, Option<String>, bool)>,
     synced_device_name: String,
@@ -164,12 +167,16 @@ impl CompactView {
         subscriptions.push(cx.subscribe_in(
             &search_input,
             window,
-            move |this, entity, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) {
+            move |this, entity, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => {
                     let val = entity.read(cx).value().to_string();
                     this.synced_search.clone_from(&val);
                     store_search.update(cx, |s, cx| s.set_search_query(val, cx));
                 }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {}
             },
         ));
 
@@ -281,6 +288,8 @@ impl CompactView {
             synced_revision: rev,
             synced_dark: dark,
             synced_search: initial_search,
+            synced_search_placeholder: "Search notes…".to_owned(),
+            synced_body_placeholder: super::body_placeholder(false),
             list_scroll: ScrollHandle::new(),
             list_scope: None,
             synced_device_name: device_name,
@@ -300,6 +309,7 @@ impl CompactView {
         self.list_scroll.clone()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn sync_inputs_from_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (
             rev,
@@ -339,8 +349,30 @@ impl CompactView {
             update_editor_theme(&self.body_editor, dark, cx);
         }
 
-        let state = self.store.read(cx);
-        let scope = (state.tab, state.tag_filter.clone(), state.in_vault);
+        let (scope, note_is_private) = {
+            let state = self.store.read(cx);
+            (
+                (state.tab, state.tag_filter.clone(), state.in_vault),
+                state
+                    .active_note
+                    .as_ref()
+                    .map_or(state.in_vault, aeronote_domain::Note::is_private),
+            )
+        };
+        let next_placeholder = super::search_placeholder(scope.0, scope.2, scope.1.as_deref());
+        if next_placeholder != self.synced_search_placeholder {
+            self.synced_search_placeholder.clone_from(&next_placeholder);
+            self.search_input.update(cx, |st, cx| {
+                st.set_placeholder(next_placeholder, window, cx);
+            });
+        }
+        let next_body_placeholder = super::body_placeholder(note_is_private);
+        if next_body_placeholder != self.synced_body_placeholder {
+            self.synced_body_placeholder = next_body_placeholder;
+            self.body_editor.update(cx, |st, cx| {
+                st.set_placeholder(next_body_placeholder, window, cx);
+            });
+        }
         if search_q != self.synced_search || self.list_scope.as_ref() != Some(&scope) {
             self.list_scope = Some(scope);
             self.list_scroll = ScrollHandle::new();
@@ -507,6 +539,12 @@ impl CompactView {
         }
 
         if key == "escape" {
+            let search_focused = self
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            let mut blur_search = false;
             let close_popover = self.store.update(cx, |s, cx| {
                 if s.dialog.is_some() {
                     s.close_dialog(cx);
@@ -528,6 +566,13 @@ impl CompactView {
                     s.set_nav(NavDestination::Notes, cx);
                     return false;
                 }
+                if search_focused {
+                    if !s.search_query.is_empty() {
+                        s.set_search_query(String::new(), cx);
+                    }
+                    blur_search = true;
+                    return false;
+                }
                 if !s.search_query.is_empty() || s.tag_filter.is_some() {
                     s.clear_filters(cx);
                     return false;
@@ -538,6 +583,9 @@ impl CompactView {
                 }
                 true
             });
+            if blur_search {
+                self.focus_handle.focus(window, cx);
+            }
             if close_popover && cx.has_global::<WindowController>() {
                 WindowController::close_current(window, cx);
             }
@@ -560,6 +608,13 @@ impl CompactView {
         let vault_remaining = state.vault_remaining_secs;
         let sync_error = matches!(state.sync_state, aeronote_domain::SyncState::Error { .. });
         let sync_busy = matches!(state.sync_state, aeronote_domain::SyncState::Syncing { .. });
+        let sync_tooltip =
+            super::sync_nav_tooltip(state.sync_running, &state.sync_state, &state.peers);
+        let mcp_tooltip = SharedString::from(if state.mcp_http_running {
+            "AI Assistant (MCP) · Running"
+        } else {
+            "AI Assistant (MCP)"
+        });
         let lock_t = gpui::ease_in_out(self.lock_expand.advance(vault_unlocked, 260, window, cx));
         let timer_text = vault_remaining.map_or_else(
             || "Lock".to_owned(),
@@ -567,12 +622,15 @@ impl CompactView {
         );
 
         let title = match nav {
-            NavDestination::Notes if state.tab == NoteTab::Archive => "Archive",
-            NavDestination::Notes if state.in_vault => "Private",
-            NavDestination::Notes => "Notes",
+            NavDestination::Notes => "AeroNote",
             NavDestination::Sync => "Sync",
             NavDestination::Mcp => "MCP",
             NavDestination::Settings => "Settings",
+        };
+        let nested_back_tip = if state.in_vault {
+            "Back to Private (Esc)"
+        } else {
+            "Back to Notes (Esc)"
         };
 
         let store_brand = self.store.clone();
@@ -602,7 +660,7 @@ impl CompactView {
                 .child(icon_btn_tip(
                     "compact-nested-back",
                     "left",
-                    "Back to Notes (Esc)",
+                    nested_back_tip,
                     32.0,
                     16.0,
                     theme.ink,
@@ -647,10 +705,10 @@ impl CompactView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .font_family(FONT_DISPLAY)
-                        .text_size(px(23.0))
-                        .line_height(px(27.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_family(FONT_BRAND)
+                        .text_size(px(if vault_unlocked { 19.0 } else { 23.0 }))
+                        .line_height(px(if vault_unlocked { 23.0 } else { 27.0 }))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.ink)
                         .child(title),
                 )
@@ -742,10 +800,10 @@ impl CompactView {
                 )
             })
             .when(!in_nested_view, |el| {
-                el.child(icon_btn_tip(
+                el.child(super::icon_btn_dyn_tip(
                     "compact-nav-sync",
                     "sync",
-                    "Local Sync",
+                    Some(sync_tooltip),
                     34.0,
                     16.0,
                     if sync_error {
@@ -768,10 +826,10 @@ impl CompactView {
                         });
                     },
                 ))
-                .child(icon_btn_tip(
+                .child(super::icon_btn_dyn_tip(
                     "compact-nav-mcp",
                     "mcp",
-                    "AI Assistant (MCP)",
+                    Some(mcp_tooltip),
                     34.0,
                     16.0,
                     theme.ink,
@@ -833,7 +891,7 @@ impl CompactView {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_home(&self, theme: &OrbitTheme, cx: &Context<Self>) -> AnyElement {
+    fn render_home(&self, theme: &OrbitTheme, window: &Window, cx: &Context<Self>) -> AnyElement {
         let state = self.store.read(cx);
         let tab = state.tab;
         let multi_mode = state.multi_mode;
@@ -841,6 +899,11 @@ impl CompactView {
         let active_tag = state.tag_filter.clone();
         let notes = state.notes.clone();
         let bulk_selected = state.bulk_selected.clone();
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         let store_clear_q = self.store.clone();
         let store_tags = self.store.clone();
@@ -850,41 +913,37 @@ impl CompactView {
         let search_or_bulk: AnyElement = if multi_mode {
             render_bulk_bar(&self.store, theme, true, cx)
         } else {
-            div()
-                .w_full()
-                .h(px(42.0))
-                .px(px(14.0))
-                .rounded_full()
-                .bg(theme.soft)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(orbit_icon("search", 17.0, theme.muted))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.search_input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .px_0(),
-                    ),
-                )
-                .when(query_non_empty, |el| {
-                    el.child(icon_btn(
-                        "compact-clear-search",
-                        "close",
-                        24.0,
-                        13.0,
-                        theme.muted,
-                        None,
-                        theme.hover,
-                        move |_, _, cx| {
-                            store_clear_q.update(cx, |s, cx| s.set_search_query(String::new(), cx));
-                        },
-                    ))
-                })
-                .into_any_element()
+            ExpressiveSearchBar {
+                id: gpui::ElementId::from("compact-search"),
+                debug_selector: Some("compact-search-pill"),
+                input: self.search_input.clone(),
+                height: 42.0,
+                pad_x: 14.0,
+                icon_size: 17.0,
+                focused: search_focused,
+                has_query: query_non_empty,
+                shortcut_hint: None,
+                clear_id: "compact-clear-search",
+                on_clear: Rc::new(move |_, _, cx| {
+                    store_clear_q.update(cx, |s, cx| s.set_search_query(String::new(), cx));
+                }),
+                colors: SearchBarColors {
+                    idle_bg: theme.soft,
+                    hover_bg: mix_hsla(theme.soft, theme.select, 0.34),
+                    focus_bg: theme.surface,
+                    query_bg: mix_hsla(theme.soft, theme.select, 0.48),
+                    idle_border: theme.line.opacity(0.0),
+                    hover_border: theme.line,
+                    focus_border: theme.accent,
+                    query_border: mix_hsla(theme.line, theme.accent, 0.55),
+                    muted_fg: theme.muted,
+                    accent_fg: theme.accent,
+                    hint_bg: theme.panel,
+                    clear_hover_bg: theme.hover,
+                },
+                width_range: None,
+            }
+            .into_any_element()
         };
 
         // Collection navigation and list actions.
@@ -910,7 +969,7 @@ impl CompactView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(archive_button(&self.store, tab, theme))
+            .child(archive_button(&self.store, tab, state.in_vault, theme))
             .child(
                 self.modal_inputs.menus.filter.wrap(
                     div()
@@ -941,7 +1000,7 @@ impl CompactView {
             .child(ExpressiveIconToggle {
                 id: "compact-multi-toggle".into(),
                 icon_name: "select",
-                tooltip: Some("Select multiple notes"),
+                tooltip: Some(SharedString::from("Select multiple notes")),
                 tooltip_side: TooltipSide::Bottom,
                 btn_size: 34.0,
                 icon_size: 16.0,
@@ -1034,7 +1093,10 @@ impl CompactView {
                         .overflow_y_scroll()
                         .px(px(14.0))
                         .child(list_content.with_animation(
-                            ("note-tab", tab as usize),
+                            (
+                                "note-tab",
+                                (usize::from(state.in_vault) << 1) | (tab as usize),
+                            ),
                             entrance(190),
                             |el, t| el.relative().top(px(6.0 * (1.0 - t))).opacity(t),
                         ))
@@ -1261,14 +1323,9 @@ impl CompactView {
         );
         let select_bg = theme.select;
         let accent = theme.accent;
-        let (mode, save_error, save_status, vault_unlocked) = {
+        let (mode, save_error, vault_unlocked) = {
             let s = self.store.read(cx);
-            (
-                s.editor_mode,
-                s.save_error,
-                s.save_status.clone(),
-                s.vault_unlocked,
-            )
+            (s.editor_mode, s.save_error.clone(), s.vault_unlocked)
         };
         let show_vault_strip = vault_unlocked || note.is_private();
         let note_id = note.id();
@@ -1483,7 +1540,7 @@ impl CompactView {
                 .flex_col()
                 .gap(px(8.0))
                 .flex_none()
-                .when(save_error, |el| {
+                .when_some(save_error.clone(), |el, err| {
                     el.child(
                         div()
                             .w_full()
@@ -1494,7 +1551,7 @@ impl CompactView {
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.danger)
-                            .child(save_status.clone()),
+                            .child(err),
                     )
                 })
                 .child(
@@ -1658,7 +1715,7 @@ impl CompactView {
                 } else {
                     24.0
                 }))
-                .when(save_error, |el| {
+                .when_some(save_error, |el, err| {
                     el.child(
                         div()
                             .w_full()
@@ -1670,7 +1727,7 @@ impl CompactView {
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.danger)
-                            .child(save_status),
+                            .child(err),
                     )
                 })
                 .child(
@@ -1975,15 +2032,25 @@ impl Render for CompactView {
                         .items_center()
                         .child(empty_notes(&self.store, &theme, cx, create))
                         .when(state.tab == NoteTab::Active, |row| {
-                            row.child(div().mb(px(18.0)).child(archive_button(
-                                &self.store,
-                                state.tab,
-                                &theme,
-                            )))
+                            row.child(
+                                div()
+                                    .mb(px(18.0))
+                                    .child(archive_button(
+                                        &self.store,
+                                        state.tab,
+                                        state.in_vault,
+                                        &theme,
+                                    ))
+                                    .with_animation(
+                                        ("compact-empty-archive", usize::from(state.in_vault)),
+                                        entrance(230),
+                                        |el, t| el.relative().top(px(12.0 * (1.0 - t))).opacity(t),
+                                    ),
+                            )
                         })
                         .into_any_element()
                 } else {
-                    self.render_home(&theme, cx)
+                    self.render_home(&theme, window, cx)
                 }
             }
             NavDestination::Sync => {

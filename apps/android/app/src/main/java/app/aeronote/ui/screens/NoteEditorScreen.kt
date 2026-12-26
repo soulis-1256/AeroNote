@@ -496,7 +496,7 @@ fun NoteEditorScreen(
                                 ) {
                                     if (bodyField.text.isEmpty()) {
                                         Text(
-                                            text = "What’s on your mind?",
+                                            text = if (note.isPrivate) "Write something private…" else "What’s on your mind?",
                                             fontFamily = app.aeronote.ui.theme.InterFamily,
                                             fontSize = 16.sp,
                                             lineHeight = 25.sp,

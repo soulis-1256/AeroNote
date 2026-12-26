@@ -1815,3 +1815,92 @@ async fn private_vault_conflicts_decrypt_and_resolve_inline_when_unlocked() {
     desktop.shutdown();
     phone.shutdown();
 }
+
+#[tokio::test]
+async fn incoming_peer_connection_enables_fast_reverse_desktop_autosync_and_clears_errors() {
+    let (_d_desk, _d_phone, desk, phone) = start_paired_pair().await;
+    // Restart desktop's sync node so desktop starts with ZERO discovered peers and ZERO routes,
+    // simulating asymmetric mDNS where mobile discovers desktop but desktop sees mobile offline.
+    desk.stop_lan_sync().await;
+    desk.start_lan_sync(false).await.expect("restart desk sync");
+    assert!(
+        !desk
+            .all_lan_peers()
+            .expect("desk peers")
+            .iter()
+            .any(|p| p.id == phone.lan_peer_id() && p.online),
+        "desktop should start with phone offline before incoming connection"
+    );
+
+    route(&phone, &desk);
+    desk.start_auto_sync();
+
+    // Seed a prior sync error on desktop to verify incoming sync clears it cleanly.
+    desk.set_sync_state(aeronote_domain::SyncState::Error {
+        message: "stale error".to_owned(),
+    });
+
+    // Phone initiates one sync to desktop; desktop must record phone's live QUIC address,
+    // mark phone online, and clear the stale SyncState::Error without echoing back.
+    sync_a_to_b(&phone, &desk).await;
+    assert!(
+        matches!(
+            desk.sync_state(),
+            aeronote_domain::SyncState::Completed { .. }
+        ),
+        "successful incoming sync must clear stale SyncState::Error, got {:?}",
+        desk.sync_state()
+    );
+    let desk_peers = desk.all_lan_peers().expect("desk peers");
+    assert!(
+        desk_peers
+            .iter()
+            .any(|p| p.id == phone.lan_peer_id() && p.online),
+        "desktop must mark peer online after an authenticated incoming sync"
+    );
+
+    // Let desktop's scheduler tick once to register phone in `plans`, then edit on desktop ONLY
+    // (phone auto-sync is OFF!): desktop must push to phone within 2s instead of a 60s timer.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let pushed = desk
+        .create_note(sample(false, "fast desktop push"))
+        .expect("create on desktop");
+    eventually(&phone, || phone.get_note(pushed.id()).is_ok()).await;
+
+    desk.stop_lan_sync().await;
+    phone.stop_lan_sync().await;
+    desk.shutdown();
+    phone.shutdown();
+}
+
+#[tokio::test]
+async fn offline_peer_sync_returns_unreachable_without_setting_sticky_sync_error() {
+    let (_d_desk, _d_phone, desk, phone) = start_paired_pair().await;
+    let phone_id = phone.lan_peer_id();
+    phone.stop_lan_sync().await;
+    phone.shutdown();
+    drop(phone);
+
+    // Clicking sync on an offline peer must fail cleanly as PeerUnreachable and leave
+    // SyncState clean (Idle), never stuck in SyncState::Error.
+    let err = desk
+        .sync_with_peer(&phone_id, None)
+        .await
+        .expect_err("offline peer must fail");
+    assert!(
+        matches!(err, aeronote_domain::DomainError::PeerUnreachable(_)),
+        "expected PeerUnreachable for offline peer, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("is offline"),
+        "expected friendly offline message, got {err}"
+    );
+    assert_eq!(
+        desk.sync_state(),
+        aeronote_domain::SyncState::Idle,
+        "offline companion must not leave SyncState stuck in Error"
+    );
+
+    desk.stop_lan_sync().await;
+    desk.shutdown();
+}

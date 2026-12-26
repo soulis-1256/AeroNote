@@ -1971,7 +1971,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                 app.multicastController.release()
                 syncVisualUntilMs = 0L
                 _state.update { it.copy(syncRunning = false, syncState = FfiSyncState.Idle) }
-                showToast("Local sync paused")
+                showToast("Sync paused")
             }
         }
     }
@@ -1983,12 +1983,12 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             .onSuccess {
                 _state.update { it.copy(syncRunning = true) }
                 reloadSyncAndConflicts()
-                if (!silent) showToast("Local sync on")
+                if (!silent) showToast("Sync on")
             }
             .onFailure { err ->
                 Log.w("AeroNoteSync", "startLanSync failed: ${err.friendlyMessage()}", err)
                 app.multicastController.release()
-                if (!silent) showToast("Couldn't start local sync: ${err.friendlyMessage()}")
+                if (!silent) showToast("Couldn't start sync: ${err.friendlyMessage()}")
             }
     }
 
@@ -2165,10 +2165,15 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     showToast(if (total == 0) "Up to date" else "Synced")
                 }
                 .onFailure { err ->
-                    val msg = err.friendlyMessage("Sync failed")
+                    val msg = err.friendlyMessage("Couldn't sync")
                     Log.w("AeroNoteSync", "syncWithPeer failed: $msg", err)
                     reloadSyncAndConflicts()
-                    showToast("Sync failed: $msg")
+                    val toast = if (msg.endsWith("is offline") || msg.endsWith("is unreachable")) {
+                        msg
+                    } else {
+                        "Couldn't sync: $msg"
+                    }
+                    showToast(toast)
                 }
         }
     }
@@ -2203,10 +2208,15 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 .onFailure { err ->
-                    val msg = err.friendlyMessage("Sync failed")
-                    Log.w("AeroNoteSync", "syncWithPeer failed: $msg", err)
+                    val msg = err.friendlyMessage("No paired devices reachable")
+                    Log.w("AeroNoteSync", "syncAllPeers failed: $msg", err)
                     reloadSyncAndConflicts()
-                    showToast("Sync failed: $msg")
+                    val toast = if (msg.endsWith("is offline") || msg.endsWith("is unreachable")) {
+                        "No paired devices reachable"
+                    } else {
+                        "Couldn't sync: $msg"
+                    }
+                    showToast(toast)
                 }
         }
     }

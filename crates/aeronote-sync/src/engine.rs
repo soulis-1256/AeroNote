@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aeronote_domain::{
     ConflictRecord, DeviceKind, DomainError, DomainResult, NoteId, PeerId, PeerInfo, SyncEntry,
@@ -50,7 +50,8 @@ fn snapshot_hash(entry: &SyncEntry) -> Option<[u8; 32]> {
         .map(|b| *blake3::hash(b).as_bytes())
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const RECENT_PEER_TTL: Duration = Duration::from_secs(180);
 
 /// Default deterministic UDP port for pure-LAN QUIC sync so desktop firewalls (`ufw`/`firewalld`)
 /// can allow `AeroNote` on LAN subnets persistently across restarts. Falls back automatically to
@@ -88,6 +89,17 @@ struct DiscoveredLanPeer {
     addrs: Vec<SocketAddr>,
     name: Option<String>,
     device_kind: DeviceKind,
+    mdns_live: bool,
+    last_connected_at: Option<Instant>,
+}
+
+impl DiscoveredLanPeer {
+    fn is_live(&self, now: Instant) -> bool {
+        self.mdns_live
+            || self
+                .last_connected_at
+                .is_some_and(|seen| now.saturating_duration_since(seen) <= RECENT_PEER_TTL)
+    }
 }
 
 /// Active pairing sessions hosted on this device (mutually exclusive or simultaneous, 60s TTL).
@@ -143,6 +155,9 @@ impl LanSyncNode {
                 .build(endpoint.id())
             {
                 Ok(mdns) => {
+                    // Subscribe BEFORE registering with the endpoint and spawning the loop so
+                    // early mDNS responses are never lost before the subscriber attaches.
+                    let mut stream = mdns.subscribe().await;
                     if let Ok(services) = endpoint.address_lookup() {
                         services.add(mdns.clone());
                     }
@@ -150,7 +165,6 @@ impl LanSyncNode {
                     let mut mdns_shutdown = shutdown_rx.clone();
                     let self_id = endpoint.id();
                     tokio::spawn(async move {
-                        let mut stream = mdns.subscribe().await;
                         loop {
                             tokio::select! {
                                 item = stream.next() => {
@@ -177,8 +191,13 @@ impl LanSyncNode {
                                                         addrs: Vec::new(),
                                                         name: None,
                                                         device_kind: DeviceKind::Desktop,
+                                                        mdns_live: true,
+                                                        last_connected_at: None,
                                                     });
-                                                entry.addrs = ips;
+                                                entry.mdns_live = true;
+                                                if !ips.is_empty() || entry.addrs.is_empty() {
+                                                    entry.addrs = ips;
+                                                }
                                                 if let Some((kind, name)) = parsed_identity {
                                                     entry.device_kind = kind;
                                                     entry.name = Some(name);
@@ -258,14 +277,16 @@ impl LanSyncNode {
             ));
     }
 
-    /// Lists nearby peers discovered via mDNS on `_aeronote._udp.local`.
+    /// Lists live nearby peers discovered via mDNS or recent authenticated connections.
     #[must_use]
     pub fn discovered_peers(&self) -> Vec<PeerInfo> {
+        let now = Instant::now();
         let Ok(guard) = self.discovered.read() else {
             return Vec::new();
         };
         guard
             .values()
+            .filter(|p| p.is_live(now))
             .filter_map(|p| {
                 let peer_id = PeerId::new(p.endpoint_id.to_string()).ok()?;
                 let paired = self.host.is_peer_paired(&peer_id).unwrap_or(false);
@@ -284,6 +305,68 @@ impl LanSyncNode {
                 })
             })
             .collect()
+    }
+
+    fn record_live_connection(
+        &self,
+        endpoint_id: EndpointId,
+        addrs: Vec<SocketAddr>,
+        name: Option<String>,
+        device_kind: Option<DeviceKind>,
+    ) {
+        if endpoint_id == self.endpoint.id() {
+            return;
+        }
+        let Ok(mut map) = self.discovered.write() else {
+            return;
+        };
+        if addrs.is_empty() && !map.contains_key(&endpoint_id) {
+            return;
+        }
+        let entry = map.entry(endpoint_id).or_insert_with(|| DiscoveredLanPeer {
+            endpoint_id,
+            addrs: Vec::new(),
+            name: None,
+            device_kind: device_kind.unwrap_or(DeviceKind::Desktop),
+            mdns_live: false,
+            last_connected_at: None,
+        });
+        entry.last_connected_at = Some(Instant::now());
+        if !addrs.is_empty() {
+            let mut merged = addrs;
+            for existing in &entry.addrs {
+                if !merged.contains(existing) {
+                    merged.push(*existing);
+                }
+            }
+            entry.addrs = merged;
+        }
+        if let Some(name) = name
+            && !name.trim().is_empty()
+        {
+            entry.name = Some(name);
+        }
+        if let Some(kind) = device_kind {
+            entry.device_kind = kind;
+        }
+    }
+
+    fn mark_peer_unreachable(&self, peer_id: &PeerId) {
+        let Ok(endpoint_id) = EndpointId::from_str(peer_id.as_str()) else {
+            return;
+        };
+        let Ok(mut map) = self.discovered.write() else {
+            return;
+        };
+        let remove = if let Some(entry) = map.get_mut(&endpoint_id) {
+            entry.last_connected_at = None;
+            !entry.mdns_live
+        } else {
+            false
+        };
+        if remove {
+            map.remove(&endpoint_id);
+        }
     }
 
     /// Opens a fresh 60s QR code pairing session on this device.
@@ -394,6 +477,12 @@ impl LanSyncNode {
         };
 
         let remote_peer_id = PeerId::new(server_id)?;
+        self.record_live_connection(
+            conn.remote_id(),
+            extract_connection_addrs(&conn),
+            Some(peer_name.clone()),
+            Some(peer_kind),
+        );
         let local_ip = self.discovered_ip_for(&conn.remote_id());
         self.host
             .record_paired_peer(remote_peer_id.clone(), peer_name.clone(), peer_kind)?;
@@ -502,6 +591,12 @@ impl LanSyncNode {
         }
 
         let remote_peer_id = PeerId::new(server_id)?;
+        self.record_live_connection(
+            conn.remote_id(),
+            extract_connection_addrs(&conn),
+            Some(peer_name.clone()),
+            Some(peer_kind),
+        );
         let local_ip = self.discovered_ip_for(&conn.remote_id());
         self.host
             .record_paired_peer(remote_peer_id.clone(), peer_name.clone(), peer_kind)?;
@@ -520,9 +615,11 @@ impl LanSyncNode {
     }
 
     fn discovered_ip_for(&self, endpoint_id: &EndpointId) -> Option<String> {
+        let now = Instant::now();
         let guard = self.discovered.read().ok()?;
         guard
             .get(endpoint_id)
+            .filter(|p| p.is_live(now))
             .and_then(|p| pick_display_ip(&p.addrs))
     }
 
@@ -538,16 +635,33 @@ impl LanSyncNode {
     }
 
     /// Runs a full bidirectional manifest + parallel-stream delta sync with a paired peer.
-    #[allow(clippy::too_many_lines)]
     pub async fn sync_with_peer(
         &self,
         target_peer_id: &PeerId,
         direct_addrs: Option<Vec<SocketAddr>>,
     ) -> DomainResult<SyncRoundSummary> {
+        self.sync_with_peer_with_timeout(target_peer_id, direct_addrs, CONNECT_TIMEOUT)
+            .await
+    }
+
+    /// Runs a full bidirectional manifest + parallel-stream delta sync with a custom connect timeout.
+    #[allow(clippy::too_many_lines)]
+    pub async fn sync_with_peer_with_timeout(
+        &self,
+        target_peer_id: &PeerId,
+        direct_addrs: Option<Vec<SocketAddr>>,
+        connect_timeout: Duration,
+    ) -> DomainResult<SyncRoundSummary> {
         if !self.host.is_peer_paired(target_peer_id)? {
             return Err(DomainError::AccessDenied(format!(
                 "refusing to sync with unpaired peer {target_peer_id}"
             )));
+        }
+
+        if direct_addrs.as_ref().is_none_or(Vec::is_empty)
+            && self.discovered_addrs(target_peer_id).is_empty()
+        {
+            return Err(DomainError::PeerUnreachable("device is offline".to_owned()));
         }
 
         let peer_lock = self.peer_sync_lock(target_peer_id)?;
@@ -560,13 +674,24 @@ impl LanSyncNode {
             attempt += 1;
             let sync_guard = Arc::clone(&peer_lock).lock_owned().await;
 
-            let conn = tokio::time::timeout(
-                CONNECT_TIMEOUT,
+            let conn = match tokio::time::timeout(
+                connect_timeout,
                 self.endpoint.connect(addr.clone(), SYNC_ALPN),
             )
             .await
-            .map_err(|_| DomainError::SyncFailure("sync connection timed out".to_owned()))?
-            .map_err(|e| DomainError::SyncFailure(format!("sync connect failed: {e}")))?;
+            {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(err)) => {
+                    debug!("sync connect to {target_peer_id} failed: {err}");
+                    self.mark_peer_unreachable(target_peer_id);
+                    return Err(DomainError::PeerUnreachable("device is offline".to_owned()));
+                }
+                Err(_) => {
+                    debug!("sync connect to {target_peer_id} timed out");
+                    self.mark_peer_unreachable(target_peer_id);
+                    return Err(DomainError::PeerUnreachable("device is offline".to_owned()));
+                }
+            };
 
             // 1. Manifest Exchange on stream 0
             let local_device_name = self.host.device_name();
@@ -607,6 +732,12 @@ impl LanSyncNode {
                     resp.protocol_version
                 )));
             }
+            self.record_live_connection(
+                conn.remote_id(),
+                extract_connection_addrs(&conn),
+                Some(resp.device_name.clone()),
+                Some(resp.device_kind),
+            );
             if resp.busy {
                 conn.close(0u32.into(), b"sync-yield");
                 drop(sync_guard);
@@ -1199,6 +1330,12 @@ impl LanSyncNode {
                     &server_id,
                     &client_nonce,
                 )?;
+                self.record_live_connection(
+                    conn.remote_id(),
+                    extract_connection_addrs(&conn),
+                    Some(device_name.clone()),
+                    Some(device_kind),
+                );
                 self.host
                     .record_paired_peer(remote_peer_id, device_name, device_kind)?;
                 if let Ok(mut guard) = self.pairing.lock() {
@@ -1301,6 +1438,12 @@ impl LanSyncNode {
                     return Ok(());
                 }
 
+                self.record_live_connection(
+                    conn.remote_id(),
+                    extract_connection_addrs(&conn),
+                    Some(device_name.clone()),
+                    Some(device_kind),
+                );
                 self.host
                     .record_paired_peer(remote_peer_id, device_name, device_kind)?;
                 if let Ok(mut guard) = self.pairing.lock() {
@@ -1540,9 +1683,17 @@ impl LanSyncNode {
                             let _ = self.host.update_sync_meta(&live);
                         }
                     }
+                    // Record the authenticated peer's live QUIC address and sync timestamp BEFORE
+                    // sending Done Ack so both peers observe updated state immediately on completion.
+                    self.record_live_connection(
+                        conn.remote_id(),
+                        extract_connection_addrs(&conn),
+                        Some(req.device_name.clone()),
+                        Some(req.device_kind),
+                    );
+                    self.host.mark_peer_synced(remote_peer_id, Utc::now())?;
                     write_frame(&mut send, &SyncStreamReply::Ack).await?;
                     let _ = send.finish();
-                    self.host.mark_peer_synced(remote_peer_id, Utc::now())?;
                     wait_peer_close(&conn).await;
                     break;
                 }
@@ -1816,6 +1967,7 @@ impl LanSyncNode {
     /// LAN routes can coexist with an explicitly configured private network route.
     #[must_use]
     pub fn discovered_addrs(&self, peer: &PeerId) -> Vec<SocketAddr> {
+        let now = Instant::now();
         EndpointId::from_str(peer.as_str())
             .ok()
             .and_then(|id| {
@@ -1823,6 +1975,7 @@ impl LanSyncNode {
                     .read()
                     .ok()?
                     .get(&id)
+                    .filter(|p| p.is_live(now))
                     .map(|p| p.addrs.clone())
             })
             .unwrap_or_default()
@@ -1838,10 +1991,8 @@ impl LanSyncNode {
 
         let addrs = if let Some(list) = explicit_addrs {
             list
-        } else if let Ok(guard) = self.discovered.read() {
-            guard.get(&endpoint_id).map_or_default(|p| p.addrs.clone())
         } else {
-            Vec::new()
+            self.discovered_addrs(peer_id)
         };
 
         if addrs.is_empty() {
@@ -1853,6 +2004,29 @@ impl LanSyncNode {
             ))
         }
     }
+}
+
+fn extract_connection_addrs(conn: &iroh::endpoint::Connection) -> Vec<SocketAddr> {
+    let mut selected = Vec::new();
+    let mut others = Vec::new();
+    for path in conn.paths().iter() {
+        if let TransportAddr::Ip(addr) = path.remote_addr() {
+            let addr = *addr;
+            if path.is_selected() {
+                if !selected.contains(&addr) {
+                    selected.push(addr);
+                }
+            } else if !others.contains(&addr) {
+                others.push(addr);
+            }
+        }
+    }
+    for addr in others {
+        if !selected.contains(&addr) {
+            selected.push(addr);
+        }
+    }
+    selected
 }
 
 async fn bind_lan_endpoint(secret_seed: [u8; 32]) -> DomainResult<Endpoint> {

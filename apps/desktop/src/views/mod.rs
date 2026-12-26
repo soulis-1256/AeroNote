@@ -769,6 +769,66 @@ pub fn icon_btn_tip(
     )
 }
 
+/// Builds a concise, human-readable hover tooltip for the Sync navigation button.
+#[must_use]
+pub fn sync_nav_tooltip(
+    sync_running: bool,
+    sync_state: &aeronote_domain::SyncState,
+    peers: &[aeronote_domain::PeerInfo],
+) -> SharedString {
+    match sync_state {
+        aeronote_domain::SyncState::Syncing {
+            peer_name: Some(name),
+        } => SharedString::from(format!("Sync · Syncing with {name}…")),
+        aeronote_domain::SyncState::Syncing { peer_name: None } => {
+            SharedString::from("Sync · Syncing…")
+        }
+        aeronote_domain::SyncState::Error { message } => {
+            SharedString::from(format!("Sync · Couldn't sync: {message}"))
+        }
+        aeronote_domain::SyncState::Idle | aeronote_domain::SyncState::Completed { .. } => {
+            if !sync_running {
+                return SharedString::from("Sync · Off");
+            }
+            let online: Vec<&aeronote_domain::PeerInfo> =
+                peers.iter().filter(|p| p.paired && p.online).collect();
+            match online.as_slice() {
+                [] => SharedString::from("Sync · Ready"),
+                [only] => SharedString::from(format!("Sync · {} online", only.name)),
+                many => SharedString::from(format!("Sync · {} devices online", many.len())),
+            }
+        }
+    }
+}
+
+/// Renders a circular Material 3 Expressive Orbit icon button with a dynamic `SharedString` tooltip.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_btn_dyn_tip(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    tooltip: Option<SharedString>,
+    btn_size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    hover_bg: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    motion::ExpressiveIconButton {
+        id: id.into(),
+        icon_name,
+        tooltip,
+        tooltip_side: tooltip::TooltipSide::Bottom,
+        btn_size,
+        icon_size,
+        fg,
+        bg,
+        hover_bg,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
+}
+
 /// Renders a circular Material 3 Expressive Orbit icon button with explicit tooltip placement.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_btn_tip_side(
@@ -786,7 +846,7 @@ pub fn icon_btn_tip_side(
     motion::ExpressiveIconButton {
         id: id.into(),
         icon_name,
-        tooltip: tooltip.into(),
+        tooltip: tooltip.into().map(SharedString::from),
         tooltip_side,
         btn_size,
         icon_size,
@@ -841,12 +901,127 @@ pub fn pill_btn(
         .into_any_element()
 }
 
-fn archive_button(store: &Entity<AppStore>, tab: NoteTab, theme: &OrbitTheme) -> AnyElement {
+/// Returns a context-aware search bar placeholder reflecting archive, private vault, and tag scope.
+#[must_use]
+pub fn search_placeholder(tab: NoteTab, in_vault: bool, tag_filter: Option<&str>) -> String {
+    let archived = tab == NoteTab::Archive;
+    if let Some(tag) = tag_filter {
+        match (archived, in_vault) {
+            (true, true) => format!("Search private archive in #{tag}…"),
+            (true, false) => format!("Search archive in #{tag}…"),
+            (false, true) => format!("Search private notes in #{tag}…"),
+            (false, false) => format!("Search in #{tag}…"),
+        }
+    } else {
+        match (archived, in_vault) {
+            (true, true) => "Search private archive…".to_owned(),
+            (true, false) => "Search archive…".to_owned(),
+            (false, true) => "Search private notes…".to_owned(),
+            (false, false) => "Search notes…".to_owned(),
+        }
+    }
+}
+
+/// Returns a context-aware placeholder for an empty note body.
+#[must_use]
+pub const fn body_placeholder(is_private: bool) -> &'static str {
+    if is_private {
+        "Write something private…"
+    } else {
+        "What’s on your mind?"
+    }
+}
+
+/// Returns a context-aware label for clearing the active tag filter in the tag menu.
+#[must_use]
+pub const fn all_notes_filter_label(tab: NoteTab, in_vault: bool) -> &'static str {
+    match (tab, in_vault) {
+        (NoteTab::Archive, true) => "All private archived notes",
+        (NoteTab::Archive, false) => "All archived notes",
+        (NoteTab::Active, true) => "All private notes",
+        (NoteTab::Active, false) => "All notes",
+    }
+}
+
+fn empty_notes_copy(
+    filtered: bool,
+    archived: bool,
+    in_vault: bool,
+    query: &str,
+    tag: Option<&str>,
+) -> (&'static str, String, String, &'static str) {
+    if filtered {
+        match (!query.is_empty(), tag) {
+            (true, None) => (
+                "search",
+                format!("No notes matching \"{query}\""),
+                "Try a different search term.".to_owned(),
+                "Clear search",
+            ),
+            (false, Some(tag)) => (
+                "tag",
+                format!("No notes tagged #{tag}"),
+                "Try another tag or clear the filter.".to_owned(),
+                "Clear tag",
+            ),
+            (true, Some(_)) | (false, None) => (
+                "search",
+                "No matching notes".to_owned(),
+                "Try another search or clear your filters.".to_owned(),
+                "Clear filters",
+            ),
+        }
+    } else if archived && in_vault {
+        (
+            "archive",
+            "Your private archive is empty".to_owned(),
+            "Private notes you archive will appear here.".to_owned(),
+            "",
+        )
+    } else if archived {
+        (
+            "archive",
+            "Your archive is empty".to_owned(),
+            "Notes you archive will appear here.".to_owned(),
+            "",
+        )
+    } else if in_vault {
+        (
+            "lock",
+            "No private notes yet".to_owned(),
+            "Notes you create here stay private.".to_owned(),
+            "",
+        )
+    } else {
+        (
+            "file",
+            "No notes yet".to_owned(),
+            "What’s on your mind?".to_owned(),
+            "",
+        )
+    }
+}
+
+fn archive_button(
+    store: &Entity<AppStore>,
+    tab: NoteTab,
+    in_vault: bool,
+    theme: &OrbitTheme,
+) -> AnyElement {
     let store = store.clone();
     let archived = tab == NoteTab::Archive;
+    let label = if archived {
+        if in_vault {
+            "Back to private"
+        } else {
+            "Back to notes"
+        }
+    } else {
+        "Archive"
+    };
     pill_btn(
         "archive-navigation",
-        if archived { "Back to notes" } else { "Archive" },
+        label,
         Some(if archived { "left" } else { "archive" }),
         36.0,
         theme.soft,
@@ -972,32 +1147,16 @@ fn empty_notes(
     let state = store.read(cx);
     let filtered = state.has_filter();
     let archived = state.tab == NoteTab::Archive;
-    let (icon, title, detail) = if filtered {
-        (
-            "search",
-            "No matching notes",
-            "Try another search or clear your filters.",
-        )
-    } else if archived {
-        (
-            "archive",
-            "Your archive is empty",
-            "Notes you archive will appear here.",
-        )
-    } else if state.in_vault {
-        (
-            "lock",
-            "No private notes yet",
-            "Notes you create here are private.",
-        )
-    } else {
-        ("file", "No notes yet", "What’s on your mind?")
-    };
+    let in_vault = state.in_vault;
+    let query = state.search_query.trim().to_owned();
+    let tag = state.tag_filter.clone();
+    let (icon, title, detail, clear_label) =
+        empty_notes_copy(filtered, archived, in_vault, &query, tag.as_deref());
     let store = store.clone();
     let action = if filtered {
         Some(pill_btn(
             "empty-clear",
-            "Clear filters",
+            clear_label,
             Some("close"),
             38.0,
             theme.soft,
@@ -1007,10 +1166,25 @@ fn empty_notes(
             move |_, _, cx| store.update(cx, AppStore::clear_filters),
         ))
     } else if archived {
-        Some(archive_button(&store, state.tab, theme))
+        Some(archive_button(&store, state.tab, in_vault, theme))
     } else {
         create
     };
+    let scope_key =
+        (usize::from(in_vault) << 2) | (usize::from(archived) << 1) | usize::from(filtered);
+    let icon_badge = div()
+        .size(px(62.0))
+        .mb(px(8.0))
+        .bg(theme.select)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(orbit_icon(icon, 28.0, theme.accent))
+        .with_animation(
+            ("empty-notes-badge", scope_key),
+            motion::entrance(260),
+            |el, t| el.rounded(px(31.0 - 9.0 * t)),
+        );
     div()
         .id("empty-notes")
         .debug_selector(|| "empty-notes".to_owned())
@@ -1023,17 +1197,7 @@ fn empty_notes(
         .justify_center()
         .gap(px(8.0))
         .pb(px(28.0))
-        .child(
-            div()
-                .size(px(62.0))
-                .mb(px(8.0))
-                .rounded(px(22.0))
-                .bg(theme.select)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(orbit_icon(icon, 28.0, theme.accent)),
-        )
+        .child(icon_badge)
         .child(
             div()
                 .text_size(px(21.0))
@@ -1048,6 +1212,11 @@ fn empty_notes(
                 .child(detail),
         )
         .when_some(action, ParentElement::child)
+        .with_animation(
+            ("empty-notes-enter", scope_key),
+            motion::entrance(230),
+            |el, t| el.relative().top(px(12.0 * (1.0 - t))).opacity(t),
+        )
         .into_any_element()
 }
 

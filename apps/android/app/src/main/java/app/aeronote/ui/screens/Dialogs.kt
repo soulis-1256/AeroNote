@@ -145,7 +145,13 @@ fun AeroNoteDialogs(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 if (allSelected) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp))
-                                Text("All notes", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                val allLabel = when {
+                                    state.tab == app.aeronote.ui.state.NoteTab.Archive && state.inVault -> "All private archived notes"
+                                    state.tab == app.aeronote.ui.state.NoteTab.Archive -> "All archived notes"
+                                    state.inVault -> "All private notes"
+                                    else -> "All notes"
+                                }
+                                Text(allLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             }
                         }
 

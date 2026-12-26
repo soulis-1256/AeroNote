@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "aeronote",
     version,
-    about = "AeroNote - local-first desktop notes app with local sync, private notes, and MCP"
+    about = "AeroNote - local-first desktop notes app with sync, private notes, and MCP"
 )]
 pub struct Cli {
     /// Override vault directory (defaults to `~/Documents/AeroNote`).

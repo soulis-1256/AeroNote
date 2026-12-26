@@ -366,8 +366,8 @@ fun SettingsScreen(
                 )
             }
 
-            // 4. Local Sync
-            ExpressiveSettingsSection(title = "Local Sync") {
+            // 4. Sync
+            ExpressiveSettingsSection(title = "Sync") {
                 ExpressiveSegmentRow(
                     position = SegmentPosition.Top,
                     icon = Icons.Outlined.PhoneAndroid,

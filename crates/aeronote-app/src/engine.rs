@@ -467,12 +467,19 @@ impl AeroNoteEngine {
             .map_err(|_| DomainError::StorageFailure("peers lock poisoned".to_owned()))
     }
 
-    /// Updates `last_synced_at` for a paired peer and emits `EngineEvent::PeerUpdated`.
+    /// Updates `last_synced_at` (and latest known IP) for a paired peer, clears any stale
+    /// sync error state after a successful incoming or outgoing sync, and emits `PeerUpdated`.
     pub fn mark_peer_last_synced(
         &self,
         peer_id: &PeerId,
         synced_at: DateTime<Utc>,
     ) -> DomainResult<()> {
+        let live_ip = self.active_sync_node().and_then(|n| {
+            n.discovered_peers()
+                .into_iter()
+                .find(|p| &p.id == peer_id)
+                .and_then(|p| p.local_ip)
+        });
         let updated_info = {
             let mut guard = self
                 .inner
@@ -481,7 +488,10 @@ impl AeroNoteEngine {
                 .map_err(|_| DomainError::StorageFailure("peers lock poisoned".to_owned()))?;
             let info = if let Some(rec) = guard.peers.iter_mut().find(|p| &p.id == peer_id) {
                 rec.last_synced_at = Some(synced_at);
-                Some(rec.to_peer_info(true, None))
+                if live_ip.is_some() {
+                    rec.last_ip.clone_from(&live_ip);
+                }
+                Some(rec.to_peer_info(true, live_ip))
             } else {
                 None
             };
@@ -490,6 +500,9 @@ impl AeroNoteEngine {
             }
             info
         };
+        if matches!(self.sync_state(), SyncState::Error { .. }) {
+            self.set_sync_state(SyncState::Completed { synced_at });
+        }
         if let Some(peer) = updated_info {
             self.emit(EngineEvent::PeerUpdated { peer });
         }
@@ -529,6 +542,13 @@ impl AeroNoteEngine {
             *guard = status.clone();
         }
         self.emit(EngineEvent::SyncStatusChanged { status });
+    }
+
+    /// Clears a surfaced `SyncState::Error` back to `SyncState::Idle`.
+    pub fn clear_sync_error(&self) {
+        if matches!(self.sync_state(), SyncState::Error { .. }) {
+            self.set_sync_state(SyncState::Idle);
+        }
     }
 
     // -------------------------------------------------------------------------

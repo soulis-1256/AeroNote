@@ -232,8 +232,7 @@ pub struct AppStore {
     pub active_is_draft: bool,
     /// Incremented whenever `active_note` is loaded/replaced externally so text inputs resync.
     pub note_revision: u64,
-    pub save_status: String,
-    pub save_error: bool,
+    pub save_error: Option<String>,
     pub inspector_tags_expanded: bool,
 
     // Focus & modal synchronization nonces observed by CompactView / StudioView
@@ -351,8 +350,7 @@ impl AppStore {
             active_note: None,
             active_is_draft: false,
             note_revision: 1,
-            save_status: "Saved locally".to_owned(),
-            save_error: false,
+            save_error: None,
             inspector_tags_expanded: false,
             focus_title_nonce: 0,
             dialog_open_nonce: 0,
@@ -981,9 +979,7 @@ impl AppStore {
                 self.active_note = Some(note);
                 self.note_revision += 1;
                 self.inspector_tags_expanded = false;
-                self.save_error = false;
-                self.save_status.clear();
-                self.save_status.push_str("Saved locally");
+                self.save_error = None;
                 if open_compact_editor {
                     self.compact_editing = true;
                 }
@@ -1039,9 +1035,7 @@ impl AppStore {
             self.inspector_tags_expanded = false;
             self.compact_editing = true;
             self.editor_mode = EditorViewMode::Edit;
-            self.save_error = false;
-            self.save_status.clear();
-            self.save_status.push_str("Draft");
+            self.save_error = None;
             self.focus_title_nonce = self.focus_title_nonce.wrapping_add(1);
             self.refresh_note_list_only();
             cx.notify();
@@ -1074,9 +1068,7 @@ impl AppStore {
                 self.inspector_tags_expanded = false;
                 self.compact_editing = true;
                 self.editor_mode = EditorViewMode::Edit;
-                self.save_error = false;
-                self.save_status.clear();
-                self.save_status.push_str("Saved locally");
+                self.save_error = None;
                 self.focus_title_nonce = self.focus_title_nonce.wrapping_add(1);
                 self.reload_notes_sync();
                 cx.notify();
@@ -1112,9 +1104,7 @@ impl AppStore {
                 self.active_is_draft = false;
                 self.selected_note_id = Some(created_id);
                 self.active_note = Some(created);
-                self.save_error = false;
-                self.save_status.clear();
-                self.save_status.push_str("Saved locally");
+                self.save_error = None;
                 Ok(created_id)
             }
             Err(err) => Err(err.to_string()),
@@ -1160,8 +1150,7 @@ impl AppStore {
                     cx.notify();
                 }
                 Err(err) => {
-                    self.save_error = true;
-                    self.save_status = format!("Save error: {err}");
+                    self.save_error = Some(format!("Save error: {err}"));
                     cx.notify();
                 }
             }
@@ -1183,15 +1172,12 @@ impl AppStore {
                     updated.body.clone_from(edited_body);
                 }
                 self.active_note = Some(updated);
-                self.save_error = false;
-                self.save_status.clear();
-                self.save_status.push_str("Saved locally");
+                self.save_error = None;
                 self.refresh_note_list_only();
                 cx.notify();
             }
             Err(err) => {
-                self.save_error = true;
-                self.save_status = format!("Save error: {err}");
+                self.save_error = Some(format!("Save error: {err}"));
                 cx.notify();
             }
         }
@@ -1349,9 +1335,7 @@ impl AppStore {
                     self.active_note = Some(updated);
                     self.note_revision += 1;
                 }
-                self.save_error = false;
-                self.save_status.clear();
-                self.save_status.push_str("Saved locally");
+                self.save_error = None;
                 self.reload_notes_sync();
                 cx.notify();
             }
@@ -2160,16 +2144,24 @@ impl AppStore {
                 engine.stop_lan_sync().await;
                 let _ = tx.send(AsyncUiEvent::SyncStateUpdated { force: true });
             });
-            self.show_toast("Local sync paused", cx);
+            self.show_toast("Sync paused", cx);
         } else {
             self.start_lan_sync_bg();
-            self.show_toast("Turning on local sync…", cx);
+            self.show_toast("Turning on sync…", cx);
+        }
+    }
+
+    pub fn clear_sync_error(&mut self, cx: &mut Context<Self>) {
+        self.engine.clear_sync_error();
+        if matches!(self.sync_state, SyncState::Error { .. }) {
+            self.sync_state = SyncState::Idle;
+            cx.notify();
         }
     }
 
     pub fn open_show_pairing(&mut self, cx: &mut Context<Self>) {
         if !self.sync_running {
-            self.show_toast("Turn on local sync first to pair devices", cx);
+            self.show_toast("Turn on sync first to pair devices", cx);
             return;
         }
         let need_refresh = self.active_qr.as_ref().is_none_or(|s| !s.is_valid())
@@ -2201,7 +2193,7 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         if !self.sync_running {
-            self.show_toast("Turn on local sync first to pair devices", cx);
+            self.show_toast("Turn on sync first to pair devices", cx);
             return;
         }
         self.pair_busy = false;
@@ -2281,7 +2273,7 @@ impl AppStore {
 
     pub fn sync_with_peer(&mut self, peer_id: PeerId, cx: &mut Context<Self>) {
         if !self.sync_running {
-            self.show_toast("Turn on local sync first", cx);
+            self.show_toast("Turn on sync first", cx);
             return;
         }
         let peer_name = self
@@ -2323,7 +2315,14 @@ impl AppStore {
                 }
                 Err(err) => {
                     let _ = tx.send(AsyncUiEvent::SyncStateUpdated { force: true });
-                    let _ = tx.send(AsyncUiEvent::Toast(format!("Sync failed: {err}")));
+                    let msg = match err {
+                        aeronote_domain::DomainError::PeerUnreachable(reason) => reason,
+                        aeronote_domain::DomainError::SyncFailure(reason) => {
+                            format!("Couldn't sync: {reason}")
+                        }
+                        other => format!("Couldn't sync: {other}"),
+                    };
+                    let _ = tx.send(AsyncUiEvent::Toast(msg));
                 }
             }
         });

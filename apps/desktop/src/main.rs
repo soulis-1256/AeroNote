@@ -362,7 +362,7 @@ mod tests {
     use gpui_component::Root;
 
     use crate::assets::OrbitAssets;
-    use crate::store::{AppStore, AsyncUiEvent, EditorViewMode, NavDestination};
+    use crate::store::{AppStore, AsyncUiEvent, EditorViewMode, NavDestination, NoteTab};
     use crate::theme::{OrbitTheme, sync_gpui_component_theme};
     use crate::tray::rasterize_aeronote_tray_icon;
     use crate::views::compact::CompactView;
@@ -392,8 +392,8 @@ mod tests {
             .expect("load mark")
             .expect("mark exists");
         let mark_svg = std::str::from_utf8(&mark_bytes).expect("utf8");
-        assert!(mark_svg.contains(r#"fill-rule="evenodd""#));
-        assert!(mark_svg.contains("M8 111C39 88 17 42 47 23L119 11C89 30 111 76 80 99Z"));
+        assert!(mark_svg.contains(r#"fill="currentColor""#));
+        assert!(mark_svg.contains("M6 48Q4 40 12 38L17 36 27 93Z"));
 
         let all = OrbitAssets.list("icons").expect("list icons");
         assert!(all.len() >= 55);
@@ -422,6 +422,103 @@ mod tests {
 
         assert!(rasterize_aeronote_tray_icon().is_ok());
         assert!(crate::tray::rasterize_aeronote_tray_icon_rgb((0xff, 0x55, 0x48)).is_ok());
+    }
+
+    #[test]
+    fn sync_nav_tooltip_explains_sync_status() {
+        use aeronote_domain::{DeviceKind, PeerId, PeerInfo, SyncState};
+
+        let offline = PeerInfo {
+            id: PeerId::new("peer-1".to_owned()).expect("id"),
+            name: "Pebble Panda".to_owned(),
+            device_kind: DeviceKind::Mobile,
+            paired: true,
+            online: false,
+            local_ip: None,
+            paired_at: None,
+            last_synced_at: None,
+        };
+        let mut online = offline.clone();
+        online.online = true;
+
+        assert_eq!(
+            crate::views::sync_nav_tooltip(false, &SyncState::Idle, &[]),
+            "Sync · Off"
+        );
+        assert_eq!(
+            crate::views::sync_nav_tooltip(true, &SyncState::Idle, std::slice::from_ref(&offline)),
+            "Sync · Ready"
+        );
+        assert_eq!(
+            crate::views::sync_nav_tooltip(true, &SyncState::Idle, std::slice::from_ref(&online)),
+            "Sync · Pebble Panda online"
+        );
+        assert_eq!(
+            crate::views::sync_nav_tooltip(
+                true,
+                &SyncState::Syncing {
+                    peer_name: Some("Pebble Panda".to_owned()),
+                },
+                &[],
+            ),
+            "Sync · Syncing with Pebble Panda…"
+        );
+        assert_eq!(
+            crate::views::sync_nav_tooltip(
+                true,
+                &SyncState::Error {
+                    message: "incompatible sync protocol version".to_owned(),
+                },
+                &[],
+            ),
+            "Sync · Couldn't sync: incompatible sync protocol version"
+        );
+    }
+
+    #[test]
+    fn contextual_placeholders_and_labels_follow_active_scope() {
+        use crate::store::NoteTab;
+
+        assert_eq!(
+            crate::views::search_placeholder(NoteTab::Active, false, None),
+            "Search notes…"
+        );
+        assert_eq!(
+            crate::views::search_placeholder(NoteTab::Archive, false, None),
+            "Search archive…"
+        );
+        assert_eq!(
+            crate::views::search_placeholder(NoteTab::Active, true, None),
+            "Search private notes…"
+        );
+        assert_eq!(
+            crate::views::search_placeholder(NoteTab::Archive, true, None),
+            "Search private archive…"
+        );
+        assert_eq!(
+            crate::views::search_placeholder(NoteTab::Active, false, Some("linux")),
+            "Search in #linux…"
+        );
+        assert_eq!(
+            crate::views::search_placeholder(NoteTab::Archive, true, Some("keys")),
+            "Search private archive in #keys…"
+        );
+        assert_eq!(
+            crate::views::body_placeholder(false),
+            "What’s on your mind?"
+        );
+        assert_eq!(
+            crate::views::body_placeholder(true),
+            "Write something private…"
+        );
+        assert_eq!(
+            crate::views::all_notes_filter_label(NoteTab::Active, true),
+            "All private notes"
+        );
+        assert_eq!(
+            crate::views::all_notes_filter_label(NoteTab::Archive, false),
+            "All archived notes"
+        );
     }
 
     #[gpui::test]
@@ -557,6 +654,117 @@ mod tests {
         assert!(
             tip_bounds.size.width <= px(282.0),
             "tooltip must respect max_w wrapping cap: {tip_bounds:?}"
+        );
+
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn studio_search_bar_scales_with_window_and_expands_on_focus(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        let _note = engine
+            .create_note(CreateNoteRequest {
+                title: "Archived note".to_owned(),
+                content: "Keep me archived while blurring search".to_owned(),
+                tags: vec!["work".to_owned()],
+                pinned: false,
+                done: true,
+                private: false,
+            })
+            .expect("create archived note");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| s.set_tab(NoteTab::Archive, cx));
+
+        let default_win = cx.open_window(size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut default_vcx = VisualTestContext::from_window(default_win.into(), cx);
+        default_vcx.run_until_parked();
+        let default_bounds = default_vcx
+            .debug_bounds("studio-search-pill")
+            .expect("default studio search bounds");
+        assert!(
+            default_bounds.size.width >= px(260.0),
+            "default Studio search bar must give long contextual placeholders room: {default_bounds:?}"
+        );
+        let _ = default_win.update(cx, |_, w, _| w.remove_window());
+
+        let wide_win = cx.open_window(size(px(1600.0), px(800.0)), |w, cx| {
+            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut wide_vcx = VisualTestContext::from_window(wide_win.into(), cx);
+        wide_vcx.run_until_parked();
+        let rest_bounds = wide_vcx
+            .debug_bounds("studio-search-pill")
+            .expect("wide resting search bounds");
+        assert!(
+            rest_bounds.size.width >= px(380.0),
+            "wide Studio search bar should grow naturally into open header space: {rest_bounds:?}"
+        );
+
+        wide_vcx.simulate_keystrokes("ctrl-k");
+        for _ in 0..40 {
+            wide_vcx
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            wide_vcx.run_until_parked();
+        }
+        let focused_bounds = wide_vcx
+            .debug_bounds("studio-search-pill")
+            .expect("wide focused search bounds");
+        assert!(
+            focused_bounds.size.width >= rest_bounds.size.width + px(40.0),
+            "focused Studio search bar should spring-expand: rest={rest_bounds:?}, focused={focused_bounds:?}"
+        );
+
+        // Escape while search is focused blurs search without kicking the user out of Archive.
+        wide_vcx.simulate_keystrokes("escape");
+        for _ in 0..40 {
+            wide_vcx
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            wide_vcx.run_until_parked();
+        }
+        assert_eq!(
+            store.read_with(cx, |s, _| s.tab),
+            NoteTab::Archive,
+            "first Escape should blur search without leaving Archive"
+        );
+        let blurred_bounds = wide_vcx
+            .debug_bounds("studio-search-pill")
+            .expect("blurred search bounds");
+        assert!(
+            blurred_bounds.size.width <= rest_bounds.size.width + px(4.0),
+            "blurring search should spring back to resting width: rest={rest_bounds:?}, blurred={blurred_bounds:?}"
+        );
+
+        // Switching from populated Archive to empty Active must not vertically shift the AeroNote header.
+        let populated_brand = wide_vcx
+            .debug_bounds("studio-brand-title")
+            .expect("populated brand bounds");
+        store.update(cx, |s, cx| s.set_tab(NoteTab::Active, cx));
+        wide_vcx.run_until_parked();
+        let empty_brand = wide_vcx
+            .debug_bounds("studio-brand-title")
+            .expect("empty brand bounds");
+        assert_eq!(
+            populated_brand.origin, empty_brand.origin,
+            "AeroNote header must not shift between populated and empty collections: populated={populated_brand:?}, empty={empty_brand:?}"
         );
 
         engine.shutdown();

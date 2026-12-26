@@ -126,26 +126,27 @@ pub(crate) fn hsla_to_rgb(color: Hsla) -> (u8, u8, u8) {
     (to_u8(rgba.r), to_u8(rgba.g), to_u8(rgba.b))
 }
 
-/// Rasterizes the canonical `AeroNote` "Free flight" tray mark into a crisp 64×64 RGBA icon
+/// Rasterizes the canonical `AeroNote` "Folio" tray mark into a crisp 64×64 RGBA icon
 /// using the default dark accent color.
 #[cfg(test)]
 pub(crate) fn rasterize_aeronote_tray_icon() -> gpui_tray::Result<Icon> {
     rasterize_aeronote_tray_icon_rgb(hsla_to_rgb(OrbitTheme::dark().accent))
 }
 
-fn eval_cubic(
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    p3: (f32, f32),
-    t: f32,
-) -> (f32, f32) {
+fn eval_quad(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), t: f32) -> (f32, f32) {
     let u = 1.0 - t;
-    let uu = u * u;
-    let tt = t * t;
-    let x = uu * u * p0.0 + 3.0 * uu * t * p1.0 + 3.0 * u * tt * p2.0 + tt * t * p3.0;
-    let y = uu * u * p0.1 + 3.0 * uu * t * p1.1 + 3.0 * u * tt * p2.1 + tt * t * p3.1;
+    let x = u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0;
+    let y = u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1;
     (x, y)
+}
+
+fn push_quad(poly: &mut Vec<(f32, f32)>, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)) {
+    const STEPS: usize = 8;
+    for step in 1..=STEPS {
+        let t = f32::from(u8::try_from(step).unwrap_or(0))
+            / f32::from(u8::try_from(STEPS).unwrap_or(1));
+        poly.push(eval_quad(p0, p1, p2, t));
+    }
 }
 
 fn point_in_polygon(px: f32, py: f32, poly: &[(f32, f32)]) -> bool {
@@ -162,36 +163,46 @@ fn point_in_polygon(px: f32, py: f32, poly: &[(f32, f32)]) -> bool {
     inside
 }
 
-/// Rasterizes the canonical `AeroNote` "Free flight" tray mark (`viewBox="0 0 128 128"`)
+/// Rasterizes the canonical `AeroNote` "Folio" tray mark (`viewBox="0 0 128 128"`)
 /// tinted with the given RGB accent using 4×4 supersampled anti-aliasing.
 pub(crate) fn rasterize_aeronote_tray_icon_rgb((r, g, b): (u8, u8, u8)) -> gpui_tray::Result<Icon> {
     const SIZE: u16 = 64;
     const SUB: u8 = 4;
     const SAMPLES: u16 = (SUB as u16) * (SUB as u16);
-    const SEGMENTS: usize = 32;
-    // Tray-tuned high-contrast ink line cutouts from AeroNote 26A tray SVG
-    const CUTOUT_TOP: [(f32, f32); 4] = [(43.0, 42.0), (92.0, 34.0), (90.0, 47.0), (41.0, 55.0)];
-    const CUTOUT_BOT: [(f32, f32); 4] = [(39.0, 64.0), (75.0, 58.0), (73.0, 71.0), (37.0, 77.0)];
 
-    // Outer flowing sheet: M8 111 C39 88 17 42 47 23 L119 11 C89 30 111 76 80 99 Z
-    let mut outer = [(0.0_f32, 0.0_f32); SEGMENTS * 2 + 2];
-    outer[0] = (8.0, 111.0);
-    for (idx, slot) in outer.iter_mut().skip(1).take(SEGMENTS).enumerate() {
-        let t = f32::from(u16::try_from(idx + 1).unwrap_or(0))
-            / f32::from(u16::try_from(SEGMENTS).unwrap_or(1));
-        *slot = eval_cubic((8.0, 111.0), (39.0, 88.0), (17.0, 42.0), (47.0, 23.0), t);
-    }
-    outer[SEGMENTS + 1] = (119.0, 11.0);
-    for (idx, slot) in outer
-        .iter_mut()
-        .skip(SEGMENTS + 2)
-        .take(SEGMENTS)
-        .enumerate()
-    {
-        let t = f32::from(u16::try_from(idx + 1).unwrap_or(0))
-            / f32::from(u16::try_from(SEGMENTS).unwrap_or(1));
-        *slot = eval_cubic((119.0, 11.0), (89.0, 30.0), (111.0, 76.0), (80.0, 99.0), t);
-    }
+    // 1. Left fanned card: M6 48 Q4 40 12 38 L17 36 L27 93 Z
+    let mut left_card = vec![(6.0, 48.0)];
+    push_quad(&mut left_card, (6.0, 48.0), (4.0, 40.0), (12.0, 38.0));
+    left_card.extend_from_slice(&[(17.0, 36.0), (27.0, 93.0)]);
+
+    // 2. Middle fanned card: M24 29 Q22 20 31 18 L42 16 L32 81 Z
+    let mut mid_card = vec![(24.0, 29.0)];
+    push_quad(&mut mid_card, (24.0, 29.0), (22.0, 20.0), (31.0, 18.0));
+    mid_card.extend_from_slice(&[(42.0, 16.0), (32.0, 81.0)]);
+
+    // 3. Front bookmarked card:
+    // M52 18 Q54 7 65 9 L91 14 L85 45 L96 39 L103 48 L109 17 L113 18
+    // Q124 20 122 31 L108 110 Q106 121 95 119 L49 111 Q38 109 40 98 Z
+    let mut front_card = vec![(52.0, 18.0)];
+    push_quad(&mut front_card, (52.0, 18.0), (54.0, 7.0), (65.0, 9.0));
+    front_card.extend_from_slice(&[
+        (91.0, 14.0),
+        (85.0, 45.0),
+        (96.0, 39.0),
+        (103.0, 48.0),
+        (109.0, 17.0),
+        (113.0, 18.0),
+    ]);
+    push_quad(&mut front_card, (113.0, 18.0), (124.0, 20.0), (122.0, 31.0));
+    front_card.push((108.0, 110.0));
+    push_quad(
+        &mut front_card,
+        (108.0, 110.0),
+        (106.0, 121.0),
+        (95.0, 119.0),
+    );
+    front_card.push((49.0, 111.0));
+    push_quad(&mut front_card, (49.0, 111.0), (38.0, 109.0), (40.0, 98.0));
 
     let size_usize = usize::from(SIZE);
     let mut rgba = vec![0u8; size_usize * size_usize * 4];
@@ -204,9 +215,9 @@ pub(crate) fn rasterize_aeronote_tray_icon_rgb((r, g, b): (u8, u8, u8)) -> gpui_
                 let uy = (f32::from(y) + (f32::from(sy) + 0.5) / f32::from(SUB)) * scale;
                 for sx in 0..SUB {
                     let ux = (f32::from(x) + (f32::from(sx) + 0.5) / f32::from(SUB)) * scale;
-                    if point_in_polygon(ux, uy, &outer)
-                        && !point_in_polygon(ux, uy, &CUTOUT_TOP)
-                        && !point_in_polygon(ux, uy, &CUTOUT_BOT)
+                    if point_in_polygon(ux, uy, &front_card)
+                        || point_in_polygon(ux, uy, &mid_card)
+                        || point_in_polygon(ux, uy, &left_card)
                     {
                         hits += 1;
                     }

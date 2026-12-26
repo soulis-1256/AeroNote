@@ -109,7 +109,7 @@ fun LanSyncScreen(
                 onClick = onBack,
             )
             Text(
-                text = "Local Sync",
+                text = "Sync",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.onSurface,
             )
@@ -206,13 +206,14 @@ fun LanSyncScreen(
                                 }
                             }
                             val localIp = state.localDevice?.localIp
+                            val isError = state.syncState is FfiSyncState.Error
                             val statusLine = when (val st = state.syncState) {
                                 is FfiSyncState.Syncing -> st.peerName?.let { "Syncing with $it…" } ?: "Syncing…"
                                 is FfiSyncState.Error -> "Couldn't sync: ${st.message}"
                                 FfiSyncState.Idle, is FfiSyncState.Completed -> if (state.syncRunning) {
-                                    if (localIp != null) "Ready · $localIp" else "Ready on local network"
+                                    if (localIp != null) "Ready · $localIp" else "Ready on your network"
                                 } else {
-                                    "Local sync is off"
+                                    "Sync is off"
                                 }
                             }
                             Row(
@@ -223,12 +224,23 @@ fun LanSyncScreen(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(if (state.syncRunning) orbit.positive else colors.outline),
+                                        .background(
+                                            when {
+                                                isError -> colors.error
+                                                isSyncing -> colors.primary
+                                                state.syncRunning -> orbit.positive
+                                                else -> colors.outline
+                                            }
+                                        ),
                                 )
                                 Text(
                                     text = statusLine,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
+                                    color = when {
+                                        isError -> colors.error
+                                        isSyncing -> colors.onSurface
+                                        else -> colors.onSurfaceVariant
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -343,49 +355,25 @@ fun LanSyncScreen(
                 }
             }
 
-            // 4. Quiet ambient Nearby on your network section (lightweight outlined rows, clearly secondary)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Nearby on your network",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.primary,
-                    modifier = Modifier.padding(start = 10.dp),
-                )
-                Surface(
+            // 4. Quiet ambient Nearby on your network section - shown only when unpaired devices are found.
+            if (discovered.isNotEmpty()) {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (discovered.isEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Sync,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = if (state.syncRunning) {
-                                    "Looking for devices on your local network…"
-                                } else {
-                                    "Turn on local sync above to find nearby devices."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                    } else {
+                    Text(
+                        text = "Nearby on your network",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primary,
+                        modifier = Modifier.padding(start = 10.dp),
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             discovered.forEachIndexed { idx, peer ->
                                 if (idx > 0) {
@@ -582,6 +570,8 @@ private fun PairedPeerCard(
                 direction = MorphDirection.Down,
                 enabled = !isSyncing,
                 height = 40.dp,
+                containerColor = if (peer.online) colors.primary else colors.surfaceContainerHighest,
+                contentColor = if (peer.online) colors.onPrimary else colors.onSurfaceVariant,
                 toggleContentDescription = "Device options",
             )
         }

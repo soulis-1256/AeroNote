@@ -61,7 +61,9 @@ impl From<DomainError> for FfiError {
             DomainError::InvalidInput(reason) | DomainError::InvalidNoteId(reason) => {
                 Self::InvalidInput { reason }
             }
-            DomainError::SyncFailure(reason) => Self::SyncFailed { reason },
+            DomainError::SyncFailure(reason) | DomainError::PeerUnreachable(reason) => {
+                Self::SyncFailed { reason }
+            }
             DomainError::StorageFailure(reason) | DomainError::CorruptCiphertext(reason) => {
                 Self::StorageFailed { reason }
             }

@@ -2,10 +2,10 @@ use std::rc::Rc;
 
 use aeronote_domain::{Note, NoteSummary};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder as _, px, relative,
+    AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::{Editor, EditorState, GutterStyle, Input, InputEvent, InputState};
@@ -15,16 +15,16 @@ use crate::store::{
     ActiveDialog, AppStore, EditorViewMode, NavDestination, NoteTab, SHELF_VISIBLE_TILES,
     format_relative_time,
 };
-use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
+use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
 use crate::views::morph_button::{
     MorphDirection, MorphMenuItem, MorphingSplitButtonSpec, render_anchored_morph_overlay,
     render_anchored_morph_rest,
 };
 use crate::views::motion::{
-    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, NoteCard, OrbitHorizontalScrollbar,
-    SmoothHorizontalScroll, SmoothScroll, Transition, TypingMotion, install_editor_scrollbar,
-    reveal,
+    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, NoteCard,
+    OrbitHorizontalScrollbar, SearchBarColors, SmoothHorizontalScroll, SmoothScroll, Transition,
+    TypingMotion, entrance, install_editor_scrollbar, reveal,
 };
 use crate::views::panels::{
     render_active_dialog, render_mcp_panel, render_settings_panel, render_sync_panel,
@@ -61,6 +61,8 @@ pub struct StudioView {
     synced_revision: u64,
     synced_dark: bool,
     synced_search: String,
+    synced_search_placeholder: String,
+    synced_body_private: bool,
     synced_device_name: String,
     synced_focus_title_nonce: u64,
     synced_dialog_open_nonce: u64,
@@ -171,12 +173,16 @@ impl StudioView {
         subscriptions.push(cx.subscribe_in(
             &search_input,
             window,
-            move |this, entity, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) {
+            move |this, entity, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => {
                     let val = entity.read(cx).value().to_string();
                     this.synced_search.clone_from(&val);
                     store_search.update(cx, |s, cx| s.set_search_query(val, cx));
                 }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {}
             },
         ));
 
@@ -234,6 +240,8 @@ impl StudioView {
             synced_revision: rev,
             synced_dark: dark,
             synced_search: initial_search.clone(),
+            synced_search_placeholder: "Search notes…".to_owned(),
+            synced_body_private: false,
             synced_device_name: device_name,
             synced_focus_title_nonce: focus_title_nonce,
             synced_dialog_open_nonce: dialog_open_nonce,
@@ -302,12 +310,30 @@ impl StudioView {
             )
         };
 
-        let shelf_key = (
-            tab,
-            search_q.clone(),
-            tag_filter,
-            self.store.read(cx).in_vault,
-        );
+        let (in_vault, note_is_private) = {
+            let s = self.store.read(cx);
+            (
+                s.in_vault,
+                s.active_note
+                    .as_ref()
+                    .map_or(s.in_vault, aeronote_domain::Note::is_private),
+            )
+        };
+        let next_placeholder = super::search_placeholder(tab, in_vault, tag_filter.as_deref());
+        if next_placeholder != self.synced_search_placeholder {
+            self.synced_search_placeholder.clone_from(&next_placeholder);
+            self.search_input.update(cx, |st, cx| {
+                st.set_placeholder(next_placeholder, window, cx);
+            });
+        }
+        if note_is_private != self.synced_body_private {
+            self.synced_body_private = note_is_private;
+            self.body_editor.update(cx, |st, cx| {
+                st.set_placeholder(super::body_placeholder(note_is_private), window, cx);
+            });
+        }
+
+        let shelf_key = (tab, search_q.clone(), tag_filter, in_vault);
         if shelf_key != self.synced_shelf_key {
             self.synced_shelf_key = shelf_key;
             self.shelf_scroll = ScrollHandle::new();
@@ -481,6 +507,12 @@ impl StudioView {
         }
 
         if key == "escape" {
+            let search_focused = self
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            let mut blur_search = false;
             self.store.update(cx, |s, cx| {
                 if s.dialog.is_some() {
                     s.close_dialog(cx);
@@ -488,6 +520,11 @@ impl StudioView {
                     s.clear_bulk_selection(cx);
                 } else if s.nav != NavDestination::Notes {
                     s.set_nav(NavDestination::Notes, cx);
+                } else if search_focused {
+                    if !s.search_query.is_empty() {
+                        s.set_search_query(String::new(), cx);
+                    }
+                    blur_search = true;
                 } else if !s.search_query.is_empty() || s.tag_filter.is_some() {
                     s.clear_filters(cx);
                 } else if s.tab == NoteTab::Archive {
@@ -498,6 +535,9 @@ impl StudioView {
                     s.set_editor_mode(EditorViewMode::Edit, cx);
                 }
             });
+            if blur_search {
+                self.focus_handle.focus(window, cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -530,10 +570,10 @@ impl StudioView {
         );
 
         let destinations = [
-            (NavDestination::Notes, "grid", "Notes"),
-            (NavDestination::Sync, "sync", "Local Sync"),
-            (NavDestination::Mcp, "mcp", "AI Assistant (MCP)"),
-            (NavDestination::Settings, "settings", "Settings"),
+            (NavDestination::Notes, "grid"),
+            (NavDestination::Sync, "sync"),
+            (NavDestination::Mcp, "mcp"),
+            (NavDestination::Settings, "settings"),
         ];
 
         let mut nav_col = div()
@@ -554,13 +594,35 @@ impl StudioView {
             panel
         };
 
-        let no_dialog = self.store.read(cx).dialog.is_none();
-        for (idx, (dest, icon_name, tip_label)) in destinations.into_iter().enumerate() {
+        let (no_dialog, sync_running, sync_state, peers) = {
+            let s = self.store.read(cx);
+            (
+                s.dialog.is_none(),
+                s.sync_running,
+                s.sync_state.clone(),
+                s.peers.clone(),
+            )
+        };
+        for (idx, (dest, icon_name)) in destinations.into_iter().enumerate() {
             let active = nav == dest;
             let store_nav = self.store.clone();
+            let tip_label: SharedString = match dest {
+                NavDestination::Notes => SharedString::from("Notes"),
+                NavDestination::Sync => super::sync_nav_tooltip(sync_running, &sync_state, &peers),
+                NavDestination::Mcp => SharedString::from(if mcp_running {
+                    "AI Assistant (MCP) · Running"
+                } else {
+                    "AI Assistant (MCP)"
+                }),
+                NavDestination::Settings => SharedString::from("Settings"),
+            };
             let badge_color = match dest {
-                NavDestination::Sync => match self.store.read(cx).sync_state {
-                    aeronote_domain::SyncState::Error { .. } => Some(theme.danger),
+                NavDestination::Sync => match sync_state {
+                    aeronote_domain::SyncState::Error { .. } => Some(if active {
+                        theme.on_accent
+                    } else {
+                        theme.danger
+                    }),
                     aeronote_domain::SyncState::Syncing { .. } => Some(if active {
                         theme.on_accent
                     } else {
@@ -568,9 +630,12 @@ impl StudioView {
                     }),
                     _ => None,
                 },
-                NavDestination::Mcp if mcp_running => Some(theme.good),
+                NavDestination::Mcp if mcp_running => {
+                    Some(if active { theme.on_accent } else { theme.good })
+                }
                 _ => None,
             };
+            let badge_ring = if active { theme.accent } else { rail_bg };
 
             nav_col = nav_col.child(ExpressiveIconToggle {
                 id: ("rail-nav", idx).into(),
@@ -587,7 +652,7 @@ impl StudioView {
                 active_hover_bg: accent,
                 idle_fg: theme.ink,
                 active_fg: theme.on_accent,
-                badge: badge_color.map(|c| (c, rail_bg)),
+                badge: badge_color.map(|c| (c, badge_ring)),
                 on_click: Rc::new(move |_, _, cx| {
                     store_nav.update(cx, |s, cx| s.set_nav(dest, cx));
                 }),
@@ -752,7 +817,8 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = window.bounds().size.width < px(1020.0);
+        let window_w = f32::from(window.bounds().size.width);
+        let narrow = window_w < 1020.0;
         let state = self.store.read(cx);
         let tab = state.tab;
         let multi_mode = state.multi_mode;
@@ -762,9 +828,14 @@ impl StudioView {
         let bulk_selected = state.bulk_selected.clone();
         let all_notes: Vec<NoteSummary> = state.notes.clone();
         let total_notes = all_notes.len();
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         let shelf_pad_x = if narrow { 18.0 } else { 30.0 };
-        let inner_w = (f32::from(window.bounds().size.width) - 74.0 - 2.0 * shelf_pad_x).max(360.0);
+        let inner_w = (window_w - 74.0 - 2.0 * shelf_pad_x).max(360.0);
         let tile_gap = 12.0_f32;
         let visible_cols = if inner_w >= 1120.0 { 5.0_f32 } else { 4.0_f32 };
         let tile_w =
@@ -783,14 +854,77 @@ impl StudioView {
         let scroll_prev = self.shelf_scroll.clone();
         let scroll_next = self.shelf_scroll.clone();
 
-        let search_w = if narrow {
-            if active_tag.is_some() { 132.0 } else { 156.0 }
+        // Size the search bar fluidly into the open center space between tabs and shelf
+        // actions so long contextual placeholders never clip and wide desktop headers feel balanced.
+        let header_gap = if narrow { 6.0 } else { 10.0 };
+        let header_inner_w = (window_w - 74.0 - shelf_pad_x - 10.0).max(360.0);
+        let left_est = if narrow { 274.0 } else { 310.0 };
+        let tag_est = if active_tag.is_some() {
+            if narrow { 96.0 } else { 136.0 }
         } else {
-            212.0
+            34.0
         };
+        let overflow_est = if has_overflow { 66.0 + header_gap } else { 0.0 };
+        let new_note_est = if tab == NoteTab::Active {
+            146.0 + header_gap
+        } else {
+            0.0
+        };
+        let right_est = 34.0
+            + 6.0
+            + tag_est
+            + overflow_est
+            + new_note_est
+            + 34.0
+            + if narrow { 2.0 } else { 8.0 }
+            + header_gap * 3.0;
+        let avail_search_w = (header_inner_w - left_est - right_est).max(168.0);
+        let rest_search_w = (284.0 + (avail_search_w - 320.0).max(0.0) * 0.30)
+            .clamp(240.0, 460.0)
+            .min(avail_search_w);
+        let expand_search_w = (rest_search_w + 84.0).min(560.0).min(avail_search_w);
+        let show_shortcut_hint = !narrow && rest_search_w >= 272.0;
 
-        // Shelf tools size naturally into the open center space so an active `#tag ×` pill
-        // never crushes the search input or `Ctrl+K` hint.
+        let search_slot: AnyElement = div()
+            .flex_1()
+            .min_w(px(140.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .px(px(if narrow { 4.0 } else { 8.0 }))
+            .child(ExpressiveSearchBar {
+                id: ElementId::from("studio-search"),
+                debug_selector: Some("studio-search-pill"),
+                input: self.search_input.clone(),
+                height: 38.0,
+                pad_x: 12.0,
+                icon_size: 16.0,
+                focused: search_focused,
+                has_query: query_non_empty,
+                shortcut_hint: show_shortcut_hint.then_some("Ctrl+K"),
+                clear_id: "studio-clear-search",
+                on_clear: Rc::new(move |_, _, cx| {
+                    store_clear_q.update(cx, |s, cx| s.set_search_query(String::new(), cx));
+                }),
+                colors: SearchBarColors {
+                    idle_bg: theme.surface,
+                    hover_bg: mix_hsla(theme.surface, theme.soft, 0.48),
+                    focus_bg: theme.surface,
+                    query_bg: mix_hsla(theme.surface, theme.select, 0.32),
+                    idle_border: theme.line.opacity(0.45),
+                    hover_border: theme.frame,
+                    focus_border: theme.accent,
+                    query_border: mix_hsla(theme.line, theme.accent, 0.55),
+                    muted_fg: theme.muted,
+                    accent_fg: theme.accent,
+                    hint_bg: theme.panel,
+                    clear_hover_bg: theme.hover,
+                },
+                width_range: Some((rest_search_w, expand_search_w)),
+            })
+            .into_any_element();
+
         let shelf_tools: AnyElement = if multi_mode {
             div()
                 .w(px(if narrow { 268.0 } else { 324.0 }))
@@ -806,56 +940,6 @@ impl StudioView {
                 .gap(px(6.0))
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .debug_selector(|| "studio-search-pill".to_owned())
-                        .w(px(search_w))
-                        .h(px(37.0))
-                        .px(px(10.0))
-                        .rounded_full()
-                        .bg(theme.surface)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .flex_none()
-                        .child(orbit_icon("search", 16.0, theme.muted))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.search_input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .px_0(),
-                            ),
-                        )
-                        .when(query_non_empty, |el| {
-                            el.child(icon_btn_tip(
-                                "studio-clear-search",
-                                "close",
-                                "Clear search",
-                                22.0,
-                                13.0,
-                                theme.muted,
-                                None,
-                                theme.hover,
-                                move |_, _, cx| {
-                                    store_clear_q
-                                        .update(cx, |s, cx| s.set_search_query(String::new(), cx));
-                                },
-                            ))
-                        })
-                        .when(!query_non_empty && !narrow, |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(11.0))
-                                    .text_color(theme.muted)
-                                    .child("Ctrl+K"),
-                            )
-                        }),
-                )
                 .child(icon_btn_tip(
                     "studio-multi-btn",
                     "select",
@@ -925,27 +1009,33 @@ impl StudioView {
             new_note_overlay_active,
         );
 
-        // Header row (draggable empty space moves the window; top-right holds `×` close!)
+        let show_centered_search = !state.empty_collection() && !multi_mode;
+
+        // Header row (fixed 38px height prevents vertical jump between populated, multi-select,
+        // and empty collections; draggable empty space moves the window; top-right holds `×` close!)
         let header_row = div()
             .w_full()
+            .h(px(38.0))
             .pl(px(shelf_pad_x))
             .pr(px(10.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(if narrow { 6.0 } else { 10.0 }))
+            .gap(px(header_gap))
+            .flex_none()
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
             .child(
                 div()
-                    .font_family(FONT_DISPLAY)
+                    .debug_selector(|| "studio-brand-title".to_owned())
+                    .font_family(FONT_BRAND)
                     .text_size(px(if narrow { 26.0 } else { 32.0 }))
                     .line_height(px(34.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .text_color(theme.ink)
                     .flex_none()
-                    .child(if state.in_vault { "Private" } else { "Notes" }),
+                    .child("AeroNote"),
             )
             .child(
                 div()
@@ -961,7 +1051,11 @@ impl StudioView {
                         theme,
                     )),
             )
-            .child(div().flex_1().min_w(px(4.0)))
+            .child(if show_centered_search {
+                search_slot
+            } else {
+                div().flex_1().min_w(px(4.0)).into_any_element()
+            })
             .when(!state.empty_collection(), |row| row.child(shelf_tools))
             .when(has_overflow, |row| {
                 row.child(
@@ -1254,6 +1348,7 @@ impl StudioView {
             tiles_strip = tiles_strip.child(tile);
         }
 
+        let shelf_scope_key = (usize::from(state.in_vault) << 1) | (tab as usize);
         div()
             .id("studio-notes-shelf")
             .debug_selector(|| "studio-notes-shelf".to_owned())
@@ -1282,7 +1377,12 @@ impl StudioView {
                         "studio-shelf-scrollbar",
                         &self.shelf_scroll,
                         theme,
-                    )),
+                    ))
+                    .with_animation(
+                        ("studio-shelf-tab", shelf_scope_key),
+                        entrance(190),
+                        |el, t| el.relative().top(px(6.0 * (1.0 - t))).opacity(t),
+                    ),
             )
             .into_any_element()
     }
@@ -1350,12 +1450,11 @@ impl StudioView {
         let is_private = note.is_private();
         let updated_str = format_relative_time(note.frontmatter.updated_at);
         let tags = note.frontmatter.tags.clone();
-        let (tags_expanded, save_error, save_status, has_conflict) = {
+        let (tags_expanded, save_error, has_conflict) = {
             let s = self.store.read(cx);
             (
                 s.inspector_tags_expanded,
-                s.save_error,
-                s.save_status.clone(),
+                s.save_error.clone(),
                 s.note_has_conflict(note_id),
             )
         };
@@ -1376,7 +1475,11 @@ impl StudioView {
             .child(ExpressiveIconToggle {
                 id: "insp-pin".into(),
                 icon_name: "pin",
-                tooltip: Some(if is_pinned { "Unpin note" } else { "Pin note" }),
+                tooltip: Some(SharedString::from(if is_pinned {
+                    "Unpin note"
+                } else {
+                    "Pin note"
+                })),
                 tooltip_side: TooltipSide::Bottom,
                 btn_size: 34.0,
                 icon_size: 18.0,
@@ -1636,7 +1739,7 @@ impl StudioView {
                             .child(updated_str),
                     ),
             )
-            .when(save_error, |el| {
+            .when_some(save_error, |el, err| {
                 el.child(
                     div()
                         .w_full()
@@ -1647,7 +1750,7 @@ impl StudioView {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.danger)
-                        .child(save_status),
+                        .child(err),
                 )
             })
             .child(tags_wrap)
@@ -2122,7 +2225,7 @@ impl Render for StudioView {
             NavDestination::Sync => {
                 let panel =
                     render_sync_panel(&self.store, &theme, false, &mut self.modal_inputs, cx);
-                self.render_panel_page("Local Sync", panel, &theme)
+                self.render_panel_page("Sync", panel, &theme)
             }
             NavDestination::Mcp => {
                 let panel = render_mcp_panel(&self.store, &theme, false, cx);

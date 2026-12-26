@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use aeronote_domain::{DomainError, DomainResult, PeerId};
+use chrono::{DateTime, Utc};
 use tokio::{sync::broadcast::error::RecvError, task::JoinSet, time::Instant};
 
 use crate::AeroNoteEngine;
@@ -21,6 +22,14 @@ impl Schedule {
     fn new(now: Instant) -> Self {
         Self {
             due: now,
+            dirty_since: None,
+            running: false,
+            failures: 0,
+        }
+    }
+    fn after_reconcile(now: Instant) -> Self {
+        Self {
+            due: now + RECONCILE,
             dirty_since: None,
             running: false,
             failures: 0,
@@ -103,7 +112,7 @@ impl AeroNoteEngine {
             _ => Vec::new(),
         };
         if addresses.is_empty() && local.is_empty() {
-            return Err(DomainError::SyncFailure(format!("Cannot resolve {host}")));
+            return Err(DomainError::PeerUnreachable(format!("Cannot reach {host}")));
         }
         local.extend(addresses);
         Ok(Some(local))
@@ -135,6 +144,8 @@ impl AeroNoteEngine {
         let mut dirty_rx = self.inner.sync_dirty_tx.subscribe();
         let mut plans = BTreeMap::<PeerId, Schedule>::new();
         let mut jobs = JoinSet::new();
+        let started_at = Utc::now();
+        let mut last_local_dirty: Option<DateTime<Utc>> = None;
         let mut clock = tokio::time::interval(Duration::from_millis(200));
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -142,6 +153,7 @@ impl AeroNoteEngine {
                 dirty = dirty_rx.recv() => match dirty {
                     Ok(None) | Err(RecvError::Lagged(_)) => {
                         let now = Instant::now();
+                        last_local_dirty = Some(Utc::now());
                         for plan in plans.values_mut() {
                             plan.edited(now);
                         }
@@ -169,7 +181,7 @@ impl AeroNoteEngine {
                         }
                     }
                 },
-                _ = clock.tick() => self.schedule_ready(&mut plans, &mut jobs),
+                _ = clock.tick() => self.schedule_ready(&mut plans, &mut jobs, started_at, last_local_dirty),
             }
         }
     }
@@ -178,6 +190,8 @@ impl AeroNoteEngine {
         &self,
         plans: &mut BTreeMap<PeerId, Schedule>,
         jobs: &mut JoinSet<(PeerId, bool)>,
+        started_at: DateTime<Utc>,
+        last_local_dirty: Option<DateTime<Utc>>,
     ) {
         let Ok(settings) = self.settings() else {
             return;
@@ -196,9 +210,16 @@ impl AeroNoteEngine {
         let now = Instant::now();
         for peer in peers {
             let id = peer.id;
-            let plan = plans
-                .entry(id.clone())
-                .or_insert_with(|| Schedule::new(now));
+            let recently_synced_in_session = peer.last_synced_at.is_some_and(|synced_at| {
+                synced_at > started_at && last_local_dirty.is_none_or(|dirty| synced_at >= dirty)
+            });
+            let plan = plans.entry(id.clone()).or_insert_with(|| {
+                if recently_synced_in_session {
+                    Schedule::after_reconcile(now)
+                } else {
+                    Schedule::new(now)
+                }
+            });
             if plan.begin(now) {
                 let engine = self.clone();
                 jobs.spawn(async move {

@@ -2,7 +2,9 @@ use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Result, SharedString};
 
-// Bundled static SIL OFL 1.1 fonts (Inter for UI/headings/prose, DM Mono for code).
+// Bundled static SIL OFL 1.1 fonts (Space Grotesk for the brand wordmark,
+// Inter for UI/headings/prose, DM Mono for code).
+const FONT_BRAND_BOLD: &[u8] = include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf");
 const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const FONT_INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
 const FONT_INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
@@ -13,6 +15,7 @@ const FONT_MONO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/DMMono-Medium.tt
 /// Registers all bundled OFL fonts with GPUI's text system at startup.
 pub fn register_bundled_fonts(cx: &App) {
     let fonts = vec![
+        Cow::Borrowed(FONT_BRAND_BOLD),
         Cow::Borrowed(FONT_INTER_REGULAR),
         Cow::Borrowed(FONT_INTER_MEDIUM),
         Cow::Borrowed(FONT_INTER_SEMIBOLD),
@@ -58,8 +61,8 @@ impl AssetSource for OrbitAssets {
     }
 }
 
-/// Canonical `AeroNote` "Free flight" brand mark with rounded even-odd ink cutouts (`currentColor`).
-const AERONOTE_MARK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 128 128" fill="currentColor"><path fill-rule="evenodd" d="M8 111C39 88 17 42 47 23L119 11C89 30 111 76 80 99ZM48.30 42.81L87.30 36.31A4.25 4.25 0 0 1 88.70 44.69L49.70 51.19A4.25 4.25 0 0 1 48.30 42.81ZM45.30 61.81L72.30 57.31A4.25 4.25 0 0 1 73.70 65.69L46.70 70.19A4.25 4.25 0 0 1 45.30 61.81Z"/></svg>"#;
+/// Canonical `AeroNote` "Folio" brand mark (`currentColor`, `viewBox="0 0 128 128"`).
+const AERONOTE_MARK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 128 128" fill="currentColor"><path d="M6 48Q4 40 12 38L17 36 27 93ZM24 29Q22 20 31 18L42 16 32 81ZM52 18Q54 7 65 9L91 14 85 45 96 39 103 48 109 17 113 18Q124 20 122 31L108 110Q106 121 95 119L49 111Q38 109 40 98Z"/></svg>"#;
 
 const ICON_NAMES: &[&str] = &[
     "archive",

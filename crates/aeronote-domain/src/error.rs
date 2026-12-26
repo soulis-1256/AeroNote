@@ -60,6 +60,10 @@ pub enum DomainError {
     #[error("sync error: {0}")]
     SyncFailure(String),
 
+    /// Paired sync peer is offline or currently unreachable (normal for sleeping mobile devices).
+    #[error("{0}")]
+    PeerUnreachable(String),
+
     /// Local single-instance IPC failure.
     #[error("IPC error: {0}")]
     IpcFailure(String),

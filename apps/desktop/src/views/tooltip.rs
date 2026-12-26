@@ -509,8 +509,8 @@ mod tests {
             ("AI Assistant (MCP)", None)
         );
         assert_eq!(
-            split_tooltip_shortcut("Local Sync (conflicts pending)"),
-            ("Local Sync (conflicts pending)", None)
+            split_tooltip_shortcut("Sync (conflicts pending)"),
+            ("Sync (conflicts pending)", None)
         );
     }
 

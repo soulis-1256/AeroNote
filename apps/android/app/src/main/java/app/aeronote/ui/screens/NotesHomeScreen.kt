@@ -236,15 +236,31 @@ fun NotesHomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (!empty) {
+                    val searchPlaceholder = when (val tag = state.tagFilter) {
+                        null -> when {
+                            state.tab == NoteTab.Archive && state.inVault -> "Search private archive…"
+                            state.tab == NoteTab.Archive -> "Search archive…"
+                            state.inVault -> "Search private notes…"
+                            else -> "Search notes…"
+                        }
+                        else -> when {
+                            state.tab == NoteTab.Archive && state.inVault -> "Search private archive in #$tag…"
+                            state.tab == NoteTab.Archive -> "Search archive in #$tag…"
+                            state.inVault -> "Search private notes in #$tag…"
+                            else -> "Search in #$tag…"
+                        }
+                    }
                     // 2. Full-width 56dp Pill Search Bar
                     OrbitSearchBar(
                         query = state.searchQuery,
+                        placeholder = searchPlaceholder,
                         onQueryChange = onSearchChange,
                     )
 
                     // 3. Shape-morphing Expressive Filter Chips
                     FilterChipsRow(
                         activeTab = state.tab,
+                        inVault = state.inVault,
                         archiveCount = state.archiveCount,
                         activeTag = state.tagFilter,
                         multiMode = state.multiMode,
@@ -255,87 +271,103 @@ fun NotesHomeScreen(
                 }
 
                 // 4. Grouped Notes Feed (Orbit 5 solid tile colors)
-                if (state.notes.isEmpty()) {
-                    NotesEmptyState(
-                        hasFilter = hasFilter,
-                        inArchive = state.tab == NoteTab.Archive,
-                        inVault = state.inVault,
-                        onClearFilters = onClearFilters,
-                        onSwitchToActive = { onSelectTab(NoteTab.Active) },
-                        newButton = { newButton(Modifier) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (empty && state.tab == NoteTab.Active) {
-                        androidx.compose.material3.TextButton(
-                            onClick = { onSelectTab(NoteTab.Archive) },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
-                                .padding(bottom = 16.dp),
+                AnimatedContent(
+                    targetState = Triple(state.inVault, state.tab, state.notes.isEmpty()),
+                    transitionSpec = {
+                        (fadeIn(tween(200)) togetherWith fadeOut(tween(120))).using(null)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    label = "notesFeedOrEmpty",
+                ) { (targetInVault, targetTab, isEmpty) ->
+                    if (isEmpty) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Archive")
-                        }
-                    }
-                } else {
-                    // Animate edits within a list, never carry outgoing cards across tabs or vaults.
-                    key(state.inVault, state.tab) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (pinned.isNotEmpty()) {
-                                item(key = "hdr-pinned") {
-                                    GroupSectionHeader(
-                                        icon = Icons.Outlined.PushPin,
-                                        label = "Pinned",
-                                    )
-                                }
-                                items(pinned, key = { it.id }) { note ->
-                                    OrbitNoteCard(
-                                        modifier = Modifier.animateItem(),
-                                        note = note,
-                                        tileBg = orbit.tileColor(note.colorIndex.toInt()),
-                                        multiMode = state.multiMode,
-                                        isSelected = note.id in state.bulkSelected,
-                                        onClick = {
-                                            if (state.multiMode) onToggleBulkNote(note.id)
-                                            else onOpenNote(note.id)
-                                        },
-                                        onLongClick = { onToggleBulkNote(note.id) },
-                                    )
+                            NotesEmptyState(
+                                hasFilter = hasFilter,
+                                searchQuery = state.searchQuery,
+                                activeTag = state.tagFilter,
+                                inArchive = targetTab == NoteTab.Archive,
+                                inVault = targetInVault,
+                                onClearFilters = onClearFilters,
+                                onSwitchToActive = { onSelectTab(NoteTab.Active) },
+                                newButton = { newButton(Modifier) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (empty && targetTab == NoteTab.Active) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { onSelectTab(NoteTab.Archive) },
+                                    modifier = Modifier
+                                        .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+                                        .padding(bottom = 16.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Archive")
                                 }
                             }
-
-                            if (others.isNotEmpty()) {
-                                item(key = "hdr-others") {
-                                    GroupSectionHeader(
-                                        icon = if (state.tab == NoteTab.Archive) {
-                                            Icons.Rounded.Archive
-                                        } else {
-                                            Icons.Outlined.Schedule
-                                        },
-                                        label = if (state.tab == NoteTab.Archive) "Archived" else "Recent",
-                                        modifier = Modifier.padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
-                                    )
+                        }
+                    } else {
+                        // Animate edits within a list, never carry outgoing cards across tabs or vaults.
+                        key(targetInVault, targetTab) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (pinned.isNotEmpty()) {
+                                    item(key = "hdr-pinned") {
+                                        GroupSectionHeader(
+                                            icon = Icons.Outlined.PushPin,
+                                            label = "Pinned",
+                                        )
+                                    }
+                                    items(pinned, key = { it.id }) { note ->
+                                        OrbitNoteCard(
+                                            modifier = Modifier.animateItem(),
+                                            note = note,
+                                            tileBg = orbit.tileColor(note.colorIndex.toInt()),
+                                            multiMode = state.multiMode,
+                                            isSelected = note.id in state.bulkSelected,
+                                            onClick = {
+                                                if (state.multiMode) onToggleBulkNote(note.id)
+                                                else onOpenNote(note.id)
+                                            },
+                                            onLongClick = { onToggleBulkNote(note.id) },
+                                        )
+                                    }
                                 }
-                                items(others, key = { it.id }) { note ->
-                                    OrbitNoteCard(
-                                        modifier = Modifier.animateItem(),
-                                        note = note,
-                                        tileBg = orbit.tileColor(note.colorIndex.toInt()),
-                                        multiMode = state.multiMode,
-                                        isSelected = note.id in state.bulkSelected,
-                                        onClick = {
-                                            if (state.multiMode) onToggleBulkNote(note.id)
-                                            else onOpenNote(note.id)
-                                        },
-                                        onLongClick = { onToggleBulkNote(note.id) },
-                                    )
+
+                                if (others.isNotEmpty()) {
+                                    item(key = "hdr-others") {
+                                        GroupSectionHeader(
+                                            icon = if (targetTab == NoteTab.Archive) {
+                                                Icons.Rounded.Archive
+                                            } else {
+                                                Icons.Outlined.Schedule
+                                            },
+                                            label = if (targetTab == NoteTab.Archive) "Archived" else "Recent",
+                                            modifier = Modifier.padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
+                                        )
+                                    }
+                                    items(others, key = { it.id }) { note ->
+                                        OrbitNoteCard(
+                                            modifier = Modifier.animateItem(),
+                                            note = note,
+                                            tileBg = orbit.tileColor(note.colorIndex.toInt()),
+                                            multiMode = state.multiMode,
+                                            isSelected = note.id in state.bulkSelected,
+                                            onClick = {
+                                                if (state.multiMode) onToggleBulkNote(note.id)
+                                                else onOpenNote(note.id)
+                                            },
+                                            onLongClick = { onToggleBulkNote(note.id) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -401,7 +433,7 @@ private fun HomeTopBar(
         ) {
             if (!vaultUnlocked) OrbitMark(size = 29.dp, color = colors.primary)
             Text(
-                text = when { archived -> "Archive"; inVault -> "Private"; else -> "Notes" },
+                text = "AeroNote",
                 style = if (vaultUnlocked) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall,
                 color = colors.onSurface,
                 maxLines = 1,
@@ -597,6 +629,7 @@ private fun BulkSelectionBar(
 @Composable
 private fun OrbitSearchBar(
     query: String,
+    placeholder: String,
     onQueryChange: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -627,9 +660,11 @@ private fun OrbitSearchBar(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Search notes…",
+                        text = placeholder,
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 BasicTextField(
@@ -658,6 +693,7 @@ private fun OrbitSearchBar(
 @Composable
 private fun FilterChipsRow(
     activeTab: NoteTab,
+    inVault: Boolean,
     archiveCount: Int,
     activeTag: String?,
     multiMode: Boolean,
@@ -675,7 +711,11 @@ private fun FilterChipsRow(
     ) {
         val archived = activeTab == NoteTab.Archive
         ExpressiveFilterChip(
-            label = if (archived) "Back to notes" else "Archive",
+            label = if (archived) {
+                if (inVault) "Back to private" else "Back to notes"
+            } else {
+                "Archive"
+            },
             count = archiveCount.takeIf { !archived && it > 0 },
             selected = false,
             leadingIcon = if (archived) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Archive,
@@ -991,6 +1031,8 @@ private fun OrbitNoteCard(
 @Composable
 private fun NotesEmptyState(
     hasFilter: Boolean,
+    searchQuery: String,
+    activeTag: String?,
     inArchive: Boolean,
     inVault: Boolean,
     onClearFilters: () -> Unit,
@@ -999,6 +1041,9 @@ private fun NotesEmptyState(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val trimmedQuery = searchQuery.trim()
+    val hasQuery = trimmedQuery.isNotEmpty()
+    val hasTag = activeTag != null
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1006,6 +1051,7 @@ private fun NotesEmptyState(
     ) {
         Icon(
             imageVector = when {
+                hasFilter && hasTag && !hasQuery -> Icons.Rounded.Tag
                 hasFilter -> Icons.Rounded.Search
                 inArchive -> Icons.Rounded.Archive
                 inVault -> Icons.Outlined.LockOpen
@@ -1017,17 +1063,24 @@ private fun NotesEmptyState(
         )
         Text(
             text = when {
-                hasFilter -> "No matching notes"
+                hasQuery && hasTag -> "No matching notes"
+                hasQuery -> "No notes matching \"$trimmedQuery\""
+                hasTag -> "No notes tagged #$activeTag"
+                inArchive && inVault -> "Your private archive is empty"
                 inArchive -> "Your archive is empty"
                 inVault -> "No private notes yet"
                 else -> "No notes yet"
             },
             style = MaterialTheme.typography.titleMedium,
             color = colors.onSurface,
+            textAlign = TextAlign.Center,
         )
         Text(
             text = when {
-                hasFilter -> "Try a different search or clear your tag filter."
+                hasQuery && hasTag -> "Try a different search or clear your filters."
+                hasQuery -> "Try a different search term."
+                hasTag -> "Try another tag or clear the filter."
+                inArchive && inVault -> "Private notes you archive will appear here."
                 inArchive -> "Notes you archive will appear here."
                 inVault -> "Notes you create here stay locked behind your PIN."
                 else -> "What’s on your mind?"
@@ -1058,7 +1111,13 @@ private fun NotesEmptyState(
                 Spacer(modifier = Modifier.width(8.dp))
             }
             Text(
-                text = if (hasFilter) "Clear filters" else "Back to notes",
+                text = when {
+                    hasQuery && hasTag -> "Clear filters"
+                    hasQuery -> "Clear search"
+                    hasTag -> "Clear tag"
+                    inVault -> "Back to private"
+                    else -> "Back to notes"
+                },
                 style = MaterialTheme.typography.labelLarge,
             )
         }

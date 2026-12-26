@@ -7,13 +7,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.hypot
 
 /**
- * Canonical AeroNote "Free flight" brand mark with rounded even-odd ink cutouts.
+ * Canonical AeroNote "Folio" brand mark (fanned note cards with front bookmark cutout).
  */
 @Composable
 fun OrbitMark(
@@ -29,70 +27,36 @@ fun OrbitMark(
         fun x(v: Float) = ox + v * s
         fun y(v: Float) = oy + v * s
 
-        fun Path.addCapsuleCutout(x1: Float, y1: Float, x2: Float, y2: Float, r: Float) {
-            val dx = x2 - x1
-            val dy = y2 - y1
-            val len = hypot(dx, dy)
-            val tx = dx / len
-            val ty = dy / len
-            // Right-hand unit normal
-            val nx = -ty
-            val ny = tx
-            val k = 0.5522848f * r
-
-            val a1x = x1 - nx * r
-            val a1y = y1 - ny * r
-            val a2x = x2 - nx * r
-            val a2y = y2 - ny * r
-            val b2x = x2 + nx * r
-            val b2y = y2 + ny * r
-            val b1x = x1 + nx * r
-            val b1y = y1 + ny * r
-
-            val cap2x = x2 + tx * r
-            val cap2y = y2 + ty * r
-            val cap1x = x1 - tx * r
-            val cap1y = y1 - ty * r
-
-            moveTo(x(a1x), y(a1y))
-            lineTo(x(a2x), y(a2y))
-            // Semicircle around (x2, y2)
-            cubicTo(
-                x(a2x + tx * k), y(a2y + ty * k),
-                x(cap2x - nx * k), y(cap2y - ny * k),
-                x(cap2x), y(cap2y),
-            )
-            cubicTo(
-                x(cap2x + nx * k), y(cap2y + ny * k),
-                x(b2x + tx * k), y(b2y + ty * k),
-                x(b2x), y(b2y),
-            )
-            lineTo(x(b1x), y(b1y))
-            // Semicircle around (x1, y1)
-            cubicTo(
-                x(b1x - tx * k), y(b1y - ty * k),
-                x(cap1x + nx * k), y(cap1y + ny * k),
-                x(cap1x), y(cap1y),
-            )
-            cubicTo(
-                x(cap1x - nx * k), y(cap1y - ny * k),
-                x(a1x - tx * k), y(a1y - ty * k),
-                x(a1x), y(a1y),
-            )
-            close()
-        }
-
         val path = Path().apply {
-            fillType = PathFillType.EvenOdd
-            // Flowing sheet silhouette: M8 111 C39 88 17 42 47 23 L119 11 C89 30 111 76 80 99 Z
-            moveTo(x(8f), y(111f))
-            cubicTo(x(39f), y(88f), x(17f), y(42f), x(47f), y(23f))
-            lineTo(x(119f), y(11f))
-            cubicTo(x(89f), y(30f), x(111f), y(76f), x(80f), y(99f))
+            // Left fanned card: M6 48 Q4 40 12 38 L17 36 27 93 Z
+            moveTo(x(6f), y(48f))
+            quadraticTo(x(4f), y(40f), x(12f), y(38f))
+            lineTo(x(17f), y(36f))
+            lineTo(x(27f), y(93f))
             close()
-            // Two rounded ink line cutouts matching hero 26A strokes
-            addCapsuleCutout(49f, 47f, 88f, 40.5f, 4.25f)
-            addCapsuleCutout(46f, 66f, 73f, 61.5f, 4.25f)
+
+            // Middle fanned card: M24 29 Q22 20 31 18 L42 16 32 81 Z
+            moveTo(x(24f), y(29f))
+            quadraticTo(x(22f), y(20f), x(31f), y(18f))
+            lineTo(x(42f), y(16f))
+            lineTo(x(32f), y(81f))
+            close()
+
+            // Front bookmarked card
+            moveTo(x(52f), y(18f))
+            quadraticTo(x(54f), y(7f), x(65f), y(9f))
+            lineTo(x(91f), y(14f))
+            lineTo(x(85f), y(45f))
+            lineTo(x(96f), y(39f))
+            lineTo(x(103f), y(48f))
+            lineTo(x(109f), y(17f))
+            lineTo(x(113f), y(18f))
+            quadraticTo(x(124f), y(20f), x(122f), y(31f))
+            lineTo(x(108f), y(110f))
+            quadraticTo(x(106f), y(121f), x(95f), y(119f))
+            lineTo(x(49f), y(111f))
+            quadraticTo(x(38f), y(109f), x(40f), y(98f))
+            close()
         }
         drawPath(path = path, color = color)
     }

@@ -1,7 +1,9 @@
 use gpui::{App, Hsla, Rgba, SharedString, rgb, rgba};
 use gpui_component::theme::{Theme, ThemeMode};
 
-/// Bundled SIL OFL 1.1 font family names (`Inter` for crisp UI/headings/prose, `DM Mono` for code).
+/// Bundled SIL OFL 1.1 font family names (`Space Grotesk` for the brand wordmark,
+/// `Inter` for crisp UI/headings/prose, `DM Mono` for code).
+pub const FONT_BRAND: &str = "Space Grotesk";
 pub const FONT_DISPLAY: &str = "Inter";
 pub const FONT_UI: &str = "Inter";
 pub const FONT_MONO: &str = "DM Mono";

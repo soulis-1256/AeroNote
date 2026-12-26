@@ -6,16 +6,17 @@ use gpui::prelude::FluentBuilder as _;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ContentMask, Corners,
-    DispatchPhase, Div, Element, ElementId, Entity, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    Point, RenderOnce, ScrollHandle, SpringAnimation, SpringConfig, SpringPlayback, SpringState,
-    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
+    DispatchPhase, Div, Element, ElementId, Entity, Focusable as _, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathBuilder, Pixels, Point, RenderOnce, ScrollHandle, SharedString, SpringAnimation,
+    SpringConfig, SpringPlayback, SpringState, Stateful, StatefulInteractiveElement, Styled,
+    Window, canvas, div, fill, point, px, size,
 };
-use gpui_component::input::EditorState;
+use gpui_component::input::{EditorState, Input, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 
 use crate::store::AppStore;
-use crate::theme::{OrbitTheme, mix_hsla};
+use crate::theme::{FONT_MONO, OrbitTheme, mix_hsla};
 
 const WHEEL_SPRING: SpringConfig = SpringConfig::new(1600.0, 80.0, 1.0);
 
@@ -108,7 +109,7 @@ pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(super) struct ExpressiveIconButton {
     pub id: ElementId,
     pub icon_name: &'static str,
-    pub tooltip: Option<&'static str>,
+    pub tooltip: Option<SharedString>,
     pub tooltip_side: super::tooltip::TooltipSide,
     pub btn_size: f32,
     pub icon_size: f32,
@@ -184,7 +185,7 @@ impl RenderOnce for ExpressiveIconButton {
 pub(super) struct ExpressiveIconToggle {
     pub id: ElementId,
     pub icon_name: &'static str,
-    pub tooltip: Option<&'static str>,
+    pub tooltip: Option<SharedString>,
     pub tooltip_side: super::tooltip::TooltipSide,
     pub btn_size: f32,
     pub icon_size: f32,
@@ -300,6 +301,216 @@ impl RenderOnce for ExpressiveIconToggle {
                     )
                 },
             )
+    }
+}
+
+/// Flat solid Orbit palette tokens for [`ExpressiveSearchBar`].
+#[derive(Clone, Copy)]
+pub(super) struct SearchBarColors {
+    pub idle_bg: Hsla,
+    pub hover_bg: Hsla,
+    pub focus_bg: Hsla,
+    pub query_bg: Hsla,
+    pub idle_border: Hsla,
+    pub hover_border: Hsla,
+    pub focus_border: Hsla,
+    pub query_border: Hsla,
+    pub muted_fg: Hsla,
+    pub accent_fg: Hsla,
+    pub hint_bg: Hsla,
+    pub clear_hover_bg: Hsla,
+}
+
+/// Material 3 Expressive search bar shared by Expanded Studio and Compact Popover:
+/// spring-morphs corners (full pill ↔ expressive rounded rectangle), blends surface, border,
+/// and search icon accents on hover/focus/active query, hides the shortcut keycap while
+/// focused, and optionally expands smoothly into available header space.
+#[derive(IntoElement)]
+pub(super) struct ExpressiveSearchBar {
+    pub id: ElementId,
+    pub debug_selector: Option<&'static str>,
+    pub input: Entity<InputState>,
+    pub height: f32,
+    pub pad_x: f32,
+    pub icon_size: f32,
+    pub focused: bool,
+    pub has_query: bool,
+    pub shortcut_hint: Option<&'static str>,
+    pub clear_id: &'static str,
+    pub on_clear: ClickHandler,
+    pub colors: SearchBarColors,
+    pub width_range: Option<(f32, f32)>,
+}
+
+impl RenderOnce for ExpressiveSearchBar {
+    #[allow(clippy::too_many_lines)]
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover_state = window.use_keyed_state(
+            ElementId::from((self.id.clone(), "search-hover")),
+            cx,
+            |_, _| false,
+        );
+        let hovered = *hover_state.read(cx);
+        let expand_spring_id = ("search-exp", hover_state.entity_id());
+        let focus_spring_id = ("search-foc", hover_state.entity_id());
+        let hover_spring_id = ("search-hov", hover_state.entity_id());
+        let pill_id = ElementId::from((self.id.clone(), "search-pill"));
+
+        let pill_r = self.height * 0.5;
+        let hover_r = (pill_r - 3.5).max(12.0);
+        let focus_r = (self.height * 0.31).round().clamp(11.0, 14.0);
+        let expanded = self.focused || self.has_query;
+        let focused = self.focused;
+        let has_query = self.has_query;
+        let height = self.height;
+        let pad_x = self.pad_x;
+        let icon_size = self.icon_size;
+        let clear_size = if height >= 40.0 { 24.0 } else { 22.0 };
+        let colors = self.colors;
+        let input = self.input;
+        let shortcut_hint = self.shortcut_hint;
+        let clear_id = self.clear_id;
+        let on_clear = self.on_clear;
+        let debug_selector = self.debug_selector;
+
+        let inner = div().w_full().with_spring(
+            focus_spring_id,
+            SpringAnimation::new(SpringConfig::new(720.0, 44.0, 1.0)).to(focused),
+            move |wrap, foc_phase| {
+                let f = foc_phase.0.clamp(0.0, 1.0);
+                let rest_icon = if has_query {
+                    colors.accent_fg
+                } else {
+                    colors.muted_fg
+                };
+                let icon_fg = mix_hsla(rest_icon, colors.accent_fg, f);
+                let base_bg = if has_query {
+                    colors.query_bg
+                } else {
+                    colors.idle_bg
+                };
+                let base_border = if has_query {
+                    colors.query_border
+                } else {
+                    colors.idle_border
+                };
+                let hover_state = hover_state.clone();
+                let input_for_down = input.clone();
+                let on_clear = on_clear.clone();
+
+                wrap.child(
+                    div()
+                        .id(pill_id.clone())
+                        .when_some(debug_selector, |el, sel| {
+                            el.debug_selector(move || sel.to_owned())
+                        })
+                        .w_full()
+                        .h(px(height))
+                        .px(px(pad_x))
+                        .border_1()
+                        .cursor_text()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(if height >= 40.0 { 8.0 } else { 7.0 }))
+                        .on_hover(move |over, _, cx| {
+                            hover_state.update(cx, |h, cx| {
+                                *h = *over;
+                                cx.notify();
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            let handle = input_for_down.read(cx).focus_handle(cx);
+                            if !handle.is_focused(window) {
+                                handle.focus(window, cx);
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(super::orbit_icon("search", icon_size, icon_fg)),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
+                                Input::new(&input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .px_0(),
+                            ),
+                        )
+                        .when(has_query, |el| {
+                            el.child(super::icon_btn_tip(
+                                clear_id,
+                                "close",
+                                "Clear search",
+                                clear_size,
+                                13.0,
+                                colors.muted_fg,
+                                None,
+                                colors.clear_hover_bg,
+                                move |ev, window, cx| on_clear(ev, window, cx),
+                            ))
+                        })
+                        .when(!has_query && !focused, |el| {
+                            el.when_some(shortcut_hint, |el, hint| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(6.0))
+                                        .bg(colors.hint_bg)
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.5))
+                                        .line_height(px(13.0))
+                                        .text_color(colors.muted_fg)
+                                        .child(hint),
+                                )
+                            })
+                        })
+                        .with_spring(
+                            hover_spring_id,
+                            SpringAnimation::new(SpringConfig::new(900.0, 52.0, 1.0)).to(hovered),
+                            move |pill, hov_phase| {
+                                let h = hov_phase.0.clamp(0.0, 1.0);
+                                let unfocused_r = pill_r - (pill_r - hover_r) * h;
+                                let radius = unfocused_r + (focus_r - unfocused_r) * f;
+                                let unfocused_bg = mix_hsla(base_bg, colors.hover_bg, h);
+                                let unfocused_border =
+                                    mix_hsla(base_border, colors.hover_border, h);
+                                pill.rounded(px(radius))
+                                    .bg(mix_hsla(unfocused_bg, colors.focus_bg, f))
+                                    .border_color(mix_hsla(
+                                        unfocused_border,
+                                        colors.focus_border,
+                                        f,
+                                    ))
+                            },
+                        ),
+                )
+            },
+        );
+
+        if let Some((rest_w, expand_w)) = self.width_range {
+            div()
+                .w_full()
+                .with_spring(
+                    expand_spring_id,
+                    SpringAnimation::new(SpringConfig::new(560.0, 38.0, 1.0)).to(expanded),
+                    move |el, phase| {
+                        let p = phase.0.clamp(0.0, 1.04);
+                        el.max_w(px(rest_w + (expand_w - rest_w) * p))
+                    },
+                )
+                .child(inner)
+                .into_any_element()
+        } else {
+            div().w_full().child(inner).into_any_element()
+        }
     }
 }
 

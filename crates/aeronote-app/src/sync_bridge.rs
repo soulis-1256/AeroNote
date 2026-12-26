@@ -1,5 +1,6 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use aeronote_domain::{
     ConflictRecord, DeviceKind, DomainError, DomainResult, EngineEvent, Hlc, NoteId, NoteKind,
@@ -214,6 +215,7 @@ impl AeroNoteEngine {
     pub async fn start_listener(&self, enable_mdns: bool, automatic: bool) -> DomainResult<PeerId> {
         let _lifecycle = self.inner.sync_lifecycle.lock().await;
         if let Some(node) = self.active_sync_node() {
+            node.update_advertised_identity();
             if automatic {
                 self.start_auto_sync();
             }
@@ -358,25 +360,75 @@ impl AeroNoteEngine {
     ) -> DomainResult<SyncRoundSummary> {
         let node = self
             .active_sync_node()
-            .ok_or_else(|| DomainError::SyncFailure("LAN sync node is not running".to_owned()))?;
-        let peer_name = self
-            .paired_peers()?
-            .into_iter()
-            .find(|p| &p.id == peer_id)
-            .map(|p| p.name);
-        let direct_addrs = self.remote_addrs(peer_id, direct_addrs).await?;
-        self.set_sync_state(SyncState::Syncing { peer_name });
-        match node.sync_with_peer(peer_id, direct_addrs).await {
+            .ok_or_else(|| DomainError::SyncFailure("Sync is off".to_owned()))?;
+        let paired_rec = self.paired_peers()?.into_iter().find(|p| &p.id == peer_id);
+        let peer_name = paired_rec.as_ref().map(|p| p.name.clone());
+        let peer_label = peer_name.as_deref().unwrap_or("Device");
+
+        let mut direct_addrs = match self.remote_addrs(peer_id, direct_addrs).await {
+            Ok(addrs) => addrs,
+            Err(DomainError::PeerUnreachable(_)) => {
+                if matches!(self.sync_state(), SyncState::Syncing { .. }) {
+                    self.set_sync_state(SyncState::Idle);
+                }
+                return Err(DomainError::PeerUnreachable(format!(
+                    "{peer_label} is offline"
+                )));
+            }
+            Err(err) => return Err(err),
+        };
+
+        // When a paired peer isn't currently discovered over mDNS and has no explicit remote route,
+        // do a quick direct LAN probe to its last known IP rather than hanging on mDNS resolution.
+        let mut fast_probe = false;
+        if direct_addrs.is_none() && node.discovered_addrs(peer_id).is_empty() {
+            if let Some(ip) = paired_rec
+                .as_ref()
+                .and_then(|r| r.last_ip.as_deref())
+                .and_then(|raw| raw.parse::<IpAddr>().ok())
+            {
+                direct_addrs = Some(vec![SocketAddr::new(
+                    ip,
+                    aeronote_sync::engine::DEFAULT_LAN_PORT,
+                )]);
+                fast_probe = true;
+            } else {
+                return Err(DomainError::PeerUnreachable(format!(
+                    "{peer_label} is offline"
+                )));
+            }
+        }
+
+        self.set_sync_state(SyncState::Syncing {
+            peer_name: peer_name.clone(),
+        });
+        let result = if fast_probe {
+            node.sync_with_peer_with_timeout(peer_id, direct_addrs, Duration::from_millis(1500))
+                .await
+        } else {
+            node.sync_with_peer(peer_id, direct_addrs).await
+        };
+
+        match result {
             Ok(summary) => {
                 self.set_sync_state(SyncState::Completed {
                     synced_at: Utc::now(),
                 });
                 Ok(summary)
             }
+            Err(DomainError::PeerUnreachable(_)) => {
+                // Offline/sleeping companion devices are normal and must not stick a global error badge.
+                self.set_sync_state(SyncState::Idle);
+                Err(DomainError::PeerUnreachable(format!(
+                    "{peer_label} is offline"
+                )))
+            }
             Err(err) => {
-                self.set_sync_state(SyncState::Error {
-                    message: err.to_string(),
-                });
+                let message = match &err {
+                    DomainError::SyncFailure(msg) => msg.clone(),
+                    other => other.to_string(),
+                };
+                self.set_sync_state(SyncState::Error { message });
                 Err(err)
             }
         }
