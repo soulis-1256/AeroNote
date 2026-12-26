@@ -1,0 +1,35 @@
+[package]
+name = "aeronote-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+blake3.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+diffy.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+iroh.workspace = true
+iroh-mdns-address-lookup.workspace = true
+aeronote-domain.workspace = true
+postcard.workspace = true
+qrcode.workspace = true
+serde.workspace = true
+sha2.workspace = true
+spake2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_yaml_ng.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

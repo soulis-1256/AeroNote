@@ -1,0 +1,1066 @@
+package app.aeronote.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Search
+import app.aeronote.ui.icons.Archive
+import app.aeronote.ui.icons.CheckBox
+import app.aeronote.ui.icons.DeleteOutline
+import app.aeronote.ui.icons.Description
+import app.aeronote.ui.icons.LockOpen
+import app.aeronote.ui.icons.PushPin
+import app.aeronote.ui.icons.Schedule
+import app.aeronote.ui.icons.SelectAll
+import app.aeronote.ui.icons.Sync
+import app.aeronote.ui.icons.Tag
+import app.aeronote.ui.icons.Unarchive
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.aeronote.R
+import app.aeronote.ffi.FfiNoteSummary
+import app.aeronote.ffi.FfiSyncState
+import app.aeronote.ui.components.MorphDirection
+import app.aeronote.ui.components.MorphSplitMenuItem
+import app.aeronote.ui.components.MorphingSplitButton
+import app.aeronote.ui.components.OrbitMark
+import app.aeronote.ui.components.rememberOrbitHaptics
+import app.aeronote.ui.state.ActiveDialog
+import app.aeronote.ui.state.AeroNoteUiState
+import app.aeronote.ui.state.NoteTab
+import app.aeronote.ui.state.ScreenRoute
+import app.aeronote.ui.state.formatCountdown
+import app.aeronote.ui.state.formatRelativeTime
+import app.aeronote.ui.theme.DmMonoFamily
+import app.aeronote.ui.theme.LocalOrbitColors
+
+@Composable
+fun NotesHomeScreen(
+    state: AeroNoteUiState,
+    listState: LazyListState,
+    onNavigate: (ScreenRoute) -> Unit,
+    onOpenVault: () -> Unit,
+    onExitVault: () -> Unit,
+    onLockVault: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onSelectTab: (NoteTab) -> Unit,
+    onOpenTagFilter: () -> Unit,
+    onClearFilters: () -> Unit,
+    onToggleMulti: () -> Unit,
+    onSelectAll: () -> Unit,
+    onBulkPin: () -> Unit,
+    onBulkDone: () -> Unit,
+    onBulkDelete: () -> Unit,
+    onOpenNote: (String) -> Unit,
+    onToggleBulkNote: (String) -> Unit,
+    onCreateNote: (private: Boolean, checklist: Boolean) -> Unit,
+    onToggleNewNoteMenu: () -> Unit,
+    onDismissNewNoteMenu: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val orbit = LocalOrbitColors.current
+    val pinned = state.notes.filter { it.pinned }
+    val others = state.notes.filterNot { it.pinned }
+    val topStripBg by animateColorAsState(
+        targetValue = if (state.inVault) orbit.vaultStrip else colors.surface,
+        animationSpec = tween(220),
+        label = "homeTopStripBg",
+    )
+
+    val hasFilter = state.searchQuery.isNotEmpty() || state.tagFilter != null
+    val empty = state.notes.isEmpty() && !hasFilter
+    val newButton: @Composable (Modifier) -> Unit = { placement ->
+        val menuItems = listOf(
+            MorphSplitMenuItem(
+                icon = Icons.Outlined.CheckBox,
+                label = "New checklist",
+                onClick = { onCreateNote(state.inVault, true) },
+            ),
+            MorphSplitMenuItem(
+                icon = if (state.inVault) Icons.Outlined.Description else Icons.Outlined.Lock,
+                label = if (state.inVault) "New regular note" else "New private note",
+                onClick = { onCreateNote(!state.inVault, false) },
+            ),
+        )
+        MorphingSplitButton(
+            primaryIcon = Icons.Rounded.Add,
+            primaryLabel = "New note",
+            items = menuItems,
+            expanded = state.dialog == ActiveDialog.NewNoteMenu,
+            onPrimaryClick = { onCreateNote(state.inVault, false) },
+            onToggleMenu = onToggleNewNoteMenu,
+            onDismiss = onDismissNewNoteMenu,
+            direction = MorphDirection.Up,
+            height = 56.dp,
+            toggleContentDescription = if (state.dialog == ActiveDialog.NewNoteMenu) {
+                "Close note types"
+            } else {
+                "More note types"
+            },
+            modifier = placement,
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.surface),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Full-bleed Top Strip
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(topStripBg)
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
+                    .padding(horizontal = 16.dp),
+            ) {
+                AnimatedContent(
+                    targetState = state.multiMode to state.inVault,
+                    transitionSpec = {
+                        (fadeIn(tween(150)) togetherWith fadeOut(tween(110))).using(null)
+                    },
+                    label = "homeHeader",
+                ) { (isMulti, inVault) ->
+                    if (isMulti) {
+                        BulkSelectionBar(
+                            count = state.bulkSelected.size,
+                            inArchive = state.tab == NoteTab.Archive,
+                            onClose = onToggleMulti,
+                            onSelectAll = onSelectAll,
+                            onBulkPin = onBulkPin,
+                            onBulkDone = onBulkDone,
+                            onBulkDelete = onBulkDelete,
+                        )
+                    } else {
+                        HomeTopBar(
+                            inVault = inVault,
+                            vaultUnlocked = state.vaultStatus.unlocked,
+                            remainingSecs = state.vaultStatus.remainingSecs?.toLong(),
+                            archived = state.tab == NoteTab.Archive,
+                            syncState = state.syncState,
+                            onHomeClick = onExitVault,
+                            onVaultClick = if (inVault) onLockVault else onOpenVault,
+                            onSyncClick = { onNavigate(ScreenRoute.Sync) },
+                            onSettingsClick = { onNavigate(ScreenRoute.Settings) },
+                        )
+                    }
+                }
+            }
+            if (state.inVault) {
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.65f))
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (!empty) {
+                    // 2. Full-width 56dp Pill Search Bar
+                    OrbitSearchBar(
+                        query = state.searchQuery,
+                        onQueryChange = onSearchChange,
+                    )
+
+                    // 3. Shape-morphing Expressive Filter Chips
+                    FilterChipsRow(
+                        activeTab = state.tab,
+                        archiveCount = state.archiveCount,
+                        activeTag = state.tagFilter,
+                        multiMode = state.multiMode,
+                        onSelectTab = onSelectTab,
+                        onOpenTagFilter = onOpenTagFilter,
+                        onToggleMulti = onToggleMulti,
+                    )
+                }
+
+                // 4. Grouped Notes Feed (Orbit 5 solid tile colors)
+                if (state.notes.isEmpty()) {
+                    NotesEmptyState(
+                        hasFilter = hasFilter,
+                        inArchive = state.tab == NoteTab.Archive,
+                        inVault = state.inVault,
+                        onClearFilters = onClearFilters,
+                        onSwitchToActive = { onSelectTab(NoteTab.Active) },
+                        newButton = { newButton(Modifier) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (empty && state.tab == NoteTab.Active) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { onSelectTab(NoteTab.Archive) },
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+                                .padding(bottom = 16.dp),
+                        ) {
+                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Archive")
+                        }
+                    }
+                } else {
+                    // Animate edits within a list, never carry outgoing cards across tabs or vaults.
+                    key(state.inVault, state.tab) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (pinned.isNotEmpty()) {
+                                item(key = "hdr-pinned") {
+                                    GroupSectionHeader(
+                                        icon = Icons.Outlined.PushPin,
+                                        label = "Pinned",
+                                    )
+                                }
+                                items(pinned, key = { it.id }) { note ->
+                                    OrbitNoteCard(
+                                        modifier = Modifier.animateItem(),
+                                        note = note,
+                                        tileBg = orbit.tileColor(note.colorIndex.toInt()),
+                                        multiMode = state.multiMode,
+                                        isSelected = note.id in state.bulkSelected,
+                                        onClick = {
+                                            if (state.multiMode) onToggleBulkNote(note.id)
+                                            else onOpenNote(note.id)
+                                        },
+                                        onLongClick = { onToggleBulkNote(note.id) },
+                                    )
+                                }
+                            }
+
+                            if (others.isNotEmpty()) {
+                                item(key = "hdr-others") {
+                                    GroupSectionHeader(
+                                        icon = if (state.tab == NoteTab.Archive) {
+                                            Icons.Rounded.Archive
+                                        } else {
+                                            Icons.Outlined.Schedule
+                                        },
+                                        label = if (state.tab == NoteTab.Archive) "Archived" else "Recent",
+                                        modifier = Modifier.padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
+                                    )
+                                }
+                                items(others, key = { it.id }) { note ->
+                                    OrbitNoteCard(
+                                        modifier = Modifier.animateItem(),
+                                        note = note,
+                                        tileBg = orbit.tileColor(note.colorIndex.toInt()),
+                                        multiMode = state.multiMode,
+                                        isSelected = note.id in state.bulkSelected,
+                                        onClick = {
+                                            if (state.multiMode) onToggleBulkNote(note.id)
+                                            else onOpenNote(note.id)
+                                        },
+                                        onLongClick = { onToggleBulkNote(note.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!state.multiMode && state.tab == NoteTab.Active && state.notes.isNotEmpty()) {
+            newButton(Modifier.align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+                .padding(end = 20.dp, bottom = 22.dp))
+        }
+    }
+}
+
+@Composable
+private fun HomeTopBar(
+    inVault: Boolean,
+    vaultUnlocked: Boolean,
+    remainingSecs: Long?,
+    archived: Boolean,
+    syncState: FfiSyncState,
+    onHomeClick: () -> Unit,
+    onVaultClick: () -> Unit,
+    onSyncClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val syncing = syncState is FfiSyncState.Syncing
+    val hasError = syncState is FfiSyncState.Error
+    val spinTransition = rememberInfiniteTransition(label = "syncSpin")
+    val spinAngle by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "syncAngle",
+    )
+
+    val idleIconBg = if (inVault) colors.surface.copy(alpha = 0.72f) else colors.surfaceContainer
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(68.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // The private heading returns to regular notes.
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .then(
+                    if (inVault) Modifier.clickable(onClick = onHomeClick) else Modifier
+                )
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!vaultUnlocked) OrbitMark(size = 29.dp, color = colors.primary)
+            Text(
+                text = when { archived -> "Archive"; inVault -> "Private"; else -> "Notes" },
+                style = if (vaultUnlocked) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Lock button smoothly expands into `[ 🔒 4:59 ]` pill when unlocked!
+        val lockBg by animateColorAsState(
+            targetValue = when {
+                inVault -> colors.primary
+                vaultUnlocked -> colors.primaryContainer
+                else -> idleIconBg
+            },
+            animationSpec = tween(220),
+            label = "lockPillBg",
+        )
+        val lockFg by animateColorAsState(
+            targetValue = when {
+                inVault -> colors.onPrimary
+                vaultUnlocked -> colors.primary
+                else -> colors.onSurface
+            },
+            animationSpec = tween(220),
+            label = "lockPillFg",
+        )
+        Surface(
+            onClick = onVaultClick,
+            modifier = Modifier.height(46.dp),
+            shape = CircleShape,
+            color = lockBg,
+            contentColor = lockFg,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = if (vaultUnlocked) 13.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = if (inVault) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                    contentDescription = when {
+                        inVault -> "Lock private notes"
+                        vaultUnlocked -> "Open private notes"
+                        else -> "Unlock private notes"
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+                AnimatedVisibility(
+                    visible = vaultUnlocked,
+                    enter = expandHorizontally(tween(240)) + fadeIn(tween(180, 60)),
+                    exit = shrinkHorizontally(tween(200)) + fadeOut(tween(120)),
+                ) {
+                    Text(
+                        text = remainingSecs?.let { formatCountdown(it) } ?: "Lock",
+                        fontFamily = DmMonoFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+            }
+        }
+
+        // Sync status button
+        Surface(
+            onClick = onSyncClick,
+            modifier = Modifier.size(46.dp),
+            shape = CircleShape,
+            color = when {
+                hasError -> colors.errorContainer
+                syncing -> colors.primaryContainer
+                else -> idleIconBg
+            },
+            contentColor = when {
+                hasError -> colors.error
+                syncing -> colors.primary
+                else -> colors.onSurfaceVariant
+            },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.Sync,
+                    contentDescription = "Sync",
+                    modifier = Modifier
+                        .size(22.dp)
+                        .rotate(if (syncing) spinAngle else 0f),
+                )
+            }
+        }
+
+        // Settings button
+        CircleActionButton(
+            icon = Icons.Outlined.Settings,
+            contentDescription = "Settings",
+            containerColor = idleIconBg,
+            contentColor = colors.onSurface,
+            onClick = onSettingsClick,
+        )
+    }
+}
+
+@Composable
+fun CircleActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(46.dp),
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BulkSelectionBar(
+    count: Int,
+    inArchive: Boolean,
+    onClose: () -> Unit,
+    onSelectAll: () -> Unit,
+    onBulkPin: () -> Unit,
+    onBulkDone: () -> Unit,
+    onBulkDelete: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(68.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                }
+                Text(
+                    text = "$count selected",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onSelectAll) {
+                    Icon(Icons.Outlined.SelectAll, contentDescription = "Select all")
+                }
+                IconButton(onClick = onBulkPin, enabled = count > 0) {
+                    Icon(Icons.Outlined.PushPin, contentDescription = "Toggle pins")
+                }
+                IconButton(onClick = onBulkDone, enabled = count > 0) {
+                    Icon(
+                        if (inArchive) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                        contentDescription = if (inArchive) "Unarchive" else "Archive",
+                    )
+                }
+                IconButton(onClick = onBulkDelete, enabled = count > 0) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete selected",
+                        tint = if (count > 0) colors.error else colors.onPrimaryContainer.copy(alpha = 0.4f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrbitSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = rememberOrbitHaptics()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp),
+        shape = CircleShape,
+        color = colors.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 18.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search notes…",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { haptics.tick(); onQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipsRow(
+    activeTab: NoteTab,
+    archiveCount: Int,
+    activeTag: String?,
+    multiMode: Boolean,
+    onSelectTab: (NoteTab) -> Unit,
+    onOpenTagFilter: () -> Unit,
+    onToggleMulti: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val archived = activeTab == NoteTab.Archive
+        ExpressiveFilterChip(
+            label = if (archived) "Back to notes" else "Archive",
+            count = archiveCount.takeIf { !archived && it > 0 },
+            selected = false,
+            leadingIcon = if (archived) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Archive,
+            onClick = { onSelectTab(if (archived) NoteTab.Active else NoteTab.Archive) },
+        )
+        ExpressiveFilterChip(
+            label = activeTag?.let { "#$it" } ?: "Tags",
+            selected = activeTag != null,
+            leadingIcon = Icons.Rounded.Tag,
+            trailingIcon = Icons.Rounded.KeyboardArrowDown,
+            onClick = onOpenTagFilter,
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        CircleActionButton(
+            icon = Icons.Outlined.SelectAll,
+            contentDescription = "Select notes",
+            containerColor = if (multiMode) colors.primaryContainer else Color.Transparent,
+            contentColor = if (multiMode) colors.primary else colors.onSurfaceVariant,
+            onClick = onToggleMulti,
+        )
+    }
+}
+
+@Composable
+private fun ExpressiveFilterChip(
+    label: String,
+    selected: Boolean,
+    count: Int? = null,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 12.dp else 23.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "chipCorner",
+    )
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .height(44.dp)
+            .widthIn(max = 148.dp),
+        shape = RoundedCornerShape(cornerRadius),
+        color = animateColorAsState(
+            if (selected) colors.primary else colors.surfaceContainerHigh,
+            label = "filterBackground",
+        ).value,
+        contentColor = animateColorAsState(
+            if (selected) colors.onPrimary else colors.onSurfaceVariant,
+            label = "filterLabel",
+        ).value,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null) {
+                Text(
+                    text = count.toString(),
+                    fontFamily = DmMonoFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) colors.onPrimary.copy(alpha = 0.82f) else colors.onSurfaceVariant.copy(alpha = 0.8f),
+                )
+            }
+            if (trailingIcon != null) {
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupSectionHeader(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(17.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = colors.primary,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun OrbitNoteCard(
+    note: FfiNoteSummary,
+    tileBg: Color,
+    multiMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val orbit = LocalOrbitColors.current
+    val title = note.title.trim().ifEmpty { "Untitled" }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .semantics { if (multiMode) selected = isSelected }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+        shape = RoundedCornerShape(24.dp),
+        color = tileBg,
+        border = if (isSelected) BorderStroke(2.5.dp, colors.primary) else null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = orbit.tileInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    modifier = Modifier.padding(top = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (note.hasConflict) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(orbit.warn),
+                        )
+                    }
+                    if (note.agentWritten) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bot_message_square),
+                            contentDescription = "Edited by AI",
+                            tint = orbit.tileMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = formatRelativeTime(note.updatedAtEpochMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = orbit.tileMuted,
+                    )
+                }
+            }
+
+            if (note.preview.isNotBlank()) {
+                Text(
+                    text = note.preview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = orbit.tileInk.copy(alpha = 0.86f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (note.taskPreviews.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    note.taskPreviews.forEach { task ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (task.checked) colors.primary else Color.Transparent)
+                                    .border(
+                                        width = 1.75.dp,
+                                        color = if (task.checked) colors.primary else orbit.tileInk,
+                                        shape = RoundedCornerShape(5.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (task.checked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = colors.onPrimary,
+                                        modifier = Modifier.size(10.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = task.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    textDecoration = if (task.checked) TextDecoration.LineThrough else null,
+                                ),
+                                color = if (task.checked) orbit.tileMuted else orbit.tileInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (note.tags.isNotEmpty() || note.taskTotal > 0u) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        note.tags.take(4).forEach { tag ->
+                            Row(
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .clip(CircleShape)
+                                    .background(orbit.cardTagBg)
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(orbit.tagDotColor(tag)),
+                                )
+                                Text(
+                                    text = "#$tag",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = orbit.tileInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (note.taskTotal > 0u) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckBox,
+                                contentDescription = null,
+                                tint = orbit.tileMuted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "${note.taskDone}/${note.taskTotal}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = orbit.tileMuted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesEmptyState(
+    hasFilter: Boolean,
+    inArchive: Boolean,
+    inVault: Boolean,
+    onClearFilters: () -> Unit,
+    onSwitchToActive: () -> Unit,
+    newButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        Icon(
+            imageVector = when {
+                hasFilter -> Icons.Rounded.Search
+                inArchive -> Icons.Rounded.Archive
+                inVault -> Icons.Outlined.LockOpen
+                else -> Icons.Outlined.Description
+            },
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(44.dp),
+        )
+        Text(
+            text = when {
+                hasFilter -> "No matching notes"
+                inArchive -> "Your archive is empty"
+                inVault -> "No private notes yet"
+                else -> "No notes yet"
+            },
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.onSurface,
+        )
+        Text(
+            text = when {
+                hasFilter -> "Try a different search or clear your tag filter."
+                inArchive -> "Notes you archive will appear here."
+                inVault -> "Notes you create here stay locked behind your PIN."
+                else -> "What’s on your mind?"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        if (!hasFilter && !inArchive) {
+            newButton()
+        } else Button(
+            onClick = if (hasFilter) onClearFilters else onSwitchToActive,
+            modifier = Modifier.height(44.dp),
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 22.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
+            ),
+        ) {
+            if (!hasFilter) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = if (hasFilter) "Clear filters" else "Back to notes",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}

@@ -1,0 +1,6 @@
+<resources>
+    <color name="paper">#FDFDFF</color>
+    <color name="wash">@android:color/system_accent1_100</color>
+    <color name="ink">@android:color/system_accent1_700</color>
+    <color name="strong">@android:color/system_accent1_900</color>
+</resources>

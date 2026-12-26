@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>AeroNote</title>
+  <path fill="#3b4ddb" d="M8 111C39 88 17 42 47 23L119 11C89 30 111 76 80 99Z"/>
+  <path d="M49 47 88 40.5M46 66 73 61.5" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

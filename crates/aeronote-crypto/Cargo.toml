@@ -1,0 +1,22 @@
+[package]
+name = "aeronote-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Enables fast KDF parameters strictly for integration test suites.
+test-kdf = []
+
+[dependencies]
+argon2.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+aeronote-domain.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

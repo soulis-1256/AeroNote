@@ -1,0 +1,811 @@
+package app.aeronote.ui.components
+
+import android.graphics.BitmapFactory
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import app.aeronote.ui.icons.ContentCopy
+import app.aeronote.ui.icons.Image as ImageIcon
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import app.aeronote.ui.theme.DmMonoFamily
+import app.aeronote.ui.theme.LocalOrbitColors
+import app.aeronote.ui.theme.OrbitExtendedColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private sealed interface MdBlock {
+    data object Blank : MdBlock
+    data class Heading(val level: Int, val text: String) : MdBlock
+    data class Paragraph(val text: String) : MdBlock
+    data class Bullet(val text: String) : MdBlock
+    data class OrderedItem(val number: Long, val text: String) : MdBlock
+    data class Checklist(val index: Int, val checked: Boolean, val text: String) : MdBlock
+    data class Image(val alt: String, val path: String) : MdBlock
+    data class Blockquote(val text: String) : MdBlock
+    data class CodeBlock(val language: String, val code: String) : MdBlock
+}
+
+/**
+ * Parses Markdown into preview blocks with 1:1 checklist index alignment against
+ * `aeronote_domain::parse_checklist_items` (handles indented items, `-`/`*`, and empty tasks).
+ */
+private fun parseMarkdownBlocks(body: String): List<MdBlock> {
+    val blocks = mutableListOf<MdBlock>()
+    val lines = body.removeSuffix("\n").lines()
+    var i = 0
+    var checklistIndex = 0
+
+    while (i < lines.size) {
+        val rawLine = lines[i]
+        val trimmed = rawLine.trim()
+        val trimmedStart = rawLine.trimStart()
+
+        if (trimmedStart.startsWith("```")) {
+            val lang = trimmedStart.removePrefix("```").trim()
+            val codeLines = mutableListOf<String>()
+            i++
+            while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
+                codeLines.add(lines[i])
+                i++
+            }
+            if (i < lines.size) i++
+            blocks.add(MdBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+            continue
+        }
+
+        if (trimmed.isEmpty()) {
+            if (body.isNotEmpty()) blocks.add(MdBlock.Blank)
+            i++
+            continue
+        }
+
+        val imageMatch = parseMarkdownImageLine(trimmed)
+        if (imageMatch != null) {
+            blocks.add(MdBlock.Image(imageMatch.first, imageMatch.second))
+            i++
+            continue
+        }
+
+        // Exact checklist match aligned with aeronote-domain
+        val checkMatch = parseChecklistLine(trimmedStart)
+        if (checkMatch != null) {
+            blocks.add(MdBlock.Checklist(checklistIndex, checkMatch.first, checkMatch.second))
+            checklistIndex++
+            i++
+            continue
+        }
+
+        when {
+            trimmed.startsWith("### ") -> {
+                blocks.add(MdBlock.Heading(3, trimmed.removePrefix("### ")))
+            }
+            trimmed.startsWith("## ") -> {
+                blocks.add(MdBlock.Heading(2, trimmed.removePrefix("## ")))
+            }
+            trimmed.startsWith("# ") -> {
+                blocks.add(MdBlock.Heading(1, trimmed.removePrefix("# ")))
+            }
+            trimmedStart.startsWith("> ") || trimmedStart == ">" -> {
+                val quoteText = trimmedStart.removePrefix(">").trimStart()
+                blocks.add(MdBlock.Blockquote(quoteText))
+            }
+            trimmedStart.startsWith("- ") || trimmedStart.startsWith("* ") -> {
+                blocks.add(MdBlock.Bullet(trimmedStart.drop(2)))
+            }
+            else -> {
+                val ordered = parseOrderedPrefix(trimmedStart)
+                if (ordered != null) {
+                    blocks.add(MdBlock.OrderedItem(ordered.first, trimmedStart.drop(ordered.second)))
+                } else {
+                    blocks.add(MdBlock.Paragraph(rawLine))
+                }
+            }
+        }
+        i++
+    }
+    return blocks
+}
+
+private fun parseChecklistLine(trimmedStart: String): Pair<Boolean, String>? {
+    val rest = when {
+        trimmedStart.startsWith("- [") -> trimmedStart.drop(3)
+        trimmedStart.startsWith("* [") -> trimmedStart.drop(3)
+        else -> return null
+    }
+    if (rest.length < 2 || rest[1] != ']') return null
+    val checked = when (rest[0]) {
+        ' ' -> false
+        'x', 'X' -> true
+        else -> return null
+    }
+    val afterBracket = rest.drop(2)
+    if (afterBracket.isNotEmpty() && !afterBracket[0].isWhitespace()) return null
+    return checked to afterBracket.trimStart()
+}
+
+private fun parseMarkdownImageLine(trimmed: String): Pair<String, String>? {
+    if (!trimmed.startsWith("![") || !trimmed.endsWith(")")) return null
+    val closeBracket = trimmed.indexOf("](", startIndex = 2)
+    if (closeBracket < 2) return null
+    val alt = trimmed.substring(2, closeBracket)
+    val inner = trimmed.substring(closeBracket + 2, trimmed.length - 1).trim()
+    if (inner.isEmpty()) return null
+    val target = if (inner.startsWith("<")) {
+        val endAngle = inner.indexOf('>')
+        if (endAngle <= 1) return null
+        inner.substring(1, endAngle).trim()
+    } else {
+        inner.split(Regex("\\s+"), limit = 2).firstOrNull().orEmpty()
+    }
+    if (target.isEmpty()) return null
+    return alt to target
+}
+
+private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 2048): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
+
+@Composable
+fun MarkdownPreview(
+    body: String,
+    onToggleChecklist: (Int) -> Unit,
+    onCopyCode: (String) -> Unit,
+    loadAttachmentBytes: suspend (String) -> ByteArray? = { null },
+    vaultUnlocked: Boolean = false,
+    readOnly: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val blocks = remember(body) { parseMarkdownBlocks(body) }
+    val colors = MaterialTheme.colorScheme
+    val orbit = LocalOrbitColors.current
+    var zoomedImage by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+
+    if (blocks.isEmpty()) {
+        if (readOnly) return
+        Text(
+            text = "Empty note",
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.onSurfaceVariant,
+            modifier = modifier.padding(vertical = 8.dp),
+        )
+        return
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        blocks.forEach { block ->
+            when (block) {
+                MdBlock.Blank -> Spacer(Modifier.height(9.dp))
+                is MdBlock.Heading -> {
+                    val style = when (block.level) {
+                        1 -> MaterialTheme.typography.headlineMedium
+                        2 -> MaterialTheme.typography.titleLarge
+                        else -> MaterialTheme.typography.titleMedium
+                    }
+                    Text(
+                        text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                        style = style,
+                        color = colors.onSurface,
+                        modifier = Modifier.padding(top = if (block.level <= 2) 10.dp else 6.dp, bottom = 2.dp),
+                    )
+                }
+
+                is MdBlock.Paragraph -> {
+                    Text(
+                        text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                        color = colors.onSurface,
+                    )
+                }
+
+                is MdBlock.Bullet -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "•",
+                            color = colors.primary,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(start = 6.dp, end = 12.dp),
+                        )
+                        Text(
+                            text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                is MdBlock.OrderedItem -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "${block.number}.",
+                            color = colors.primary,
+                            fontFamily = DmMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp,
+                            lineHeight = 25.sp,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier
+                                .widthIn(min = 26.dp)
+                                .padding(end = 10.dp),
+                        )
+                        Text(
+                            text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                is MdBlock.Checklist -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .then(
+                                if (readOnly) Modifier else Modifier.clickable { onToggleChecklist(block.index) }
+                            )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        val boxBg by animateColorAsState(
+                            targetValue = if (block.checked) colors.primary else Color.Transparent,
+                            animationSpec = tween(160),
+                            label = "chkBg${block.index}",
+                        )
+                        val boxBorder by animateColorAsState(
+                            targetValue = if (block.checked) colors.primary else colors.onSurfaceVariant,
+                            animationSpec = tween(160),
+                            label = "chkBorder${block.index}",
+                        )
+                        val boxRadius by animateDpAsState(
+                            targetValue = if (block.checked) 9.dp else 6.dp,
+                            animationSpec = spring(dampingRatio = 0.7f, stiffness = 550f),
+                            label = "chkRadius${block.index}",
+                        )
+                        // 40dp touch-friendly wrapper around crisp 22dp rounded checkbox (.android .todoBox)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .padding(top = 2.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(boxRadius))
+                                    .background(boxBg)
+                                    .border(
+                                        width = 2.dp,
+                                        color = boxBorder,
+                                        shape = RoundedCornerShape(boxRadius),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (block.checked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Checked",
+                                        tint = colors.onPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val labelColor = if (block.checked) colors.onSurfaceVariant else colors.onSurface
+                        Text(
+                            text = buildInlineMarkdown(
+                                block.text,
+                                labelColor,
+                                colors.primary,
+                                colors.primaryContainer,
+                                strikeAll = block.checked,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                            color = labelColor,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(top = 3.dp),
+                        )
+                    }
+                }
+
+                is MdBlock.Image -> {
+                    val bitmap by produceState<ImageBitmap?>(
+                        initialValue = null,
+                        key1 = block.path,
+                        key2 = vaultUnlocked,
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            loadAttachmentBytes(block.path)?.let { decodeScaledBitmap(it) }
+                        }
+                    }
+                    val loaded = bitmap
+                    if (loaded != null) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { zoomedImage = block.alt to loaded },
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceContainer,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Image(
+                                    bitmap = loaded,
+                                    contentDescription = block.alt.ifBlank { "Attached image" },
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 320.dp),
+                                )
+                                if (block.alt.isNotBlank()) {
+                                    HorizontalDivider(color = colors.outlineVariant)
+                                    Text(
+                                        text = block.alt,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val reason = when {
+                            block.path.startsWith("private/") && !vaultUnlocked -> "Unlock private notes to view image"
+                            block.path.contains("://") -> "External image links are not loaded"
+                            else -> "Image unavailable"
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceContainer,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ImageIcon,
+                                    contentDescription = null,
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = block.alt.ifBlank { block.path },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = reason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is MdBlock.Blockquote -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(colors.primary),
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = buildInlineMarkdown(
+                                block.text,
+                                colors.onSurfaceVariant,
+                                colors.primary,
+                                colors.primaryContainer,
+                            ),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontStyle = FontStyle.Italic,
+                                lineHeight = 24.sp,
+                            ),
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 2.dp),
+                        )
+                    }
+                }
+
+                is MdBlock.CodeBlock -> {
+                    CodeBlockCard(
+                        language = block.language.ifBlank { "code" },
+                        code = block.code,
+                        orbit = orbit,
+                        onCopy = { onCopyCode(block.code) },
+                    )
+                }
+            }
+        }
+    }
+
+    zoomedImage?.let { (alt, bmp) ->
+        Dialog(
+            onDismissRequest = { zoomedImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.94f)
+                    .padding(vertical = 24.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = alt.ifBlank { "Image" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        IconButton(onClick = { zoomedImage = null }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close image preview",
+                                tint = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = alt.ifBlank { "Attached image" },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 540.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeBlockCard(
+    language: String,
+    code: String,
+    orbit: OrbitExtendedColors,
+    onCopy: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val highlighted = remember(code, orbit) { highlightCodeBlock(code, colors.onSurface, orbit) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = orbit.codeBg,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .padding(start = 16.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = language,
+                    fontFamily = DmMonoFamily,
+                    fontSize = 12.sp,
+                    color = colors.onSurfaceVariant,
+                )
+                IconButton(onClick = onCopy) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy code",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = highlighted,
+                    fontFamily = DmMonoFamily,
+                    fontSize = 13.5.sp,
+                    lineHeight = 22.sp,
+                )
+            }
+        }
+    }
+}
+
+private fun buildInlineMarkdown(
+    text: String,
+    baseColor: Color,
+    accent: Color,
+    codeBg: Color,
+    strikeAll: Boolean = false,
+): AnnotatedString = buildAnnotatedString {
+    val baseDecoration = if (strikeAll) TextDecoration.LineThrough else null
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val close = text.indexOf("**", i + 2)
+                if (close > i + 2) {
+                    withStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.Bold,
+                            color = baseColor,
+                            textDecoration = baseDecoration,
+                        )
+                    ) {
+                        append(text.substring(i + 2, close))
+                    }
+                    i = close + 2
+                } else {
+                    append("**")
+                    i += 2
+                }
+            }
+
+            text.startsWith("~~", i) -> {
+                val close = text.indexOf("~~", i + 2)
+                if (close > i + 2) {
+                    withStyle(
+                        SpanStyle(
+                            color = baseColor.copy(alpha = 0.72f),
+                            textDecoration = TextDecoration.LineThrough,
+                        )
+                    ) {
+                        append(text.substring(i + 2, close))
+                    }
+                    i = close + 2
+                } else {
+                    append("~~")
+                    i += 2
+                }
+            }
+
+            text[i] == '`' -> {
+                val close = text.indexOf('`', i + 1)
+                if (close > i + 1) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = DmMonoFamily,
+                            fontSize = 14.sp,
+                            color = accent,
+                            background = codeBg,
+                            textDecoration = baseDecoration,
+                        )
+                    ) {
+                        append(" ${text.substring(i + 1, close)} ")
+                    }
+                    i = close + 1
+                } else {
+                    append('`')
+                    i++
+                }
+            }
+
+            text[i] == '*' && !text.startsWith("**", i) -> {
+                val close = findSingleAsteriskClose(text, i + 1)
+                if (close > i + 1) {
+                    withStyle(
+                        SpanStyle(
+                            fontStyle = FontStyle.Italic,
+                            color = baseColor,
+                            textDecoration = baseDecoration,
+                        )
+                    ) {
+                        append(text.substring(i + 1, close))
+                    }
+                    i = close + 1
+                } else {
+                    append('*')
+                    i++
+                }
+            }
+
+            else -> {
+                withStyle(SpanStyle(color = baseColor, textDecoration = baseDecoration)) {
+                    append(text[i])
+                }
+                i++
+            }
+        }
+    }
+}
+
+private fun findSingleAsteriskClose(text: String, start: Int): Int {
+    var idx = start
+    while (idx < text.length) {
+        if (text[idx] == '*') {
+            val prevStar = idx > 0 && text[idx - 1] == '*'
+            val nextStar = idx + 1 < text.length && text[idx + 1] == '*'
+            if (!prevStar && !nextStar) return idx
+        }
+        idx++
+    }
+    return -1
+}
+
+private val CODE_COMMANDS = setOf(
+    "fn", "let", "mut", "pub", "use", "struct", "enum", "impl", "async", "await", "return",
+    "fun", "val", "var", "class", "object", "if", "else", "when", "for", "while",
+    "hyprctl", "cargo", "git", "sudo", "adb", "aeronote", "const", "def", "import",
+)
+
+private fun highlightCodeBlock(
+    code: String,
+    baseColor: Color,
+    orbit: OrbitExtendedColors,
+): AnnotatedString = buildAnnotatedString {
+    val lines = code.lines()
+    lines.forEachIndexed { lineIdx, line ->
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+            withStyle(SpanStyle(color = orbit.tileMuted)) {
+                append(line)
+            }
+        } else {
+            var i = 0
+            while (i < line.length) {
+                val ch = line[i]
+                when {
+                    ch == '"' || ch == '\'' -> {
+                        val end = (line.indexOf(ch, i + 1)).let { if (it < 0) line.length else it + 1 }
+                        withStyle(SpanStyle(color = orbit.codeValue)) {
+                            append(line.substring(i, end))
+                        }
+                        i = end
+                    }
+                    ch.isLetter() || ch == '_' -> {
+                        var j = i
+                        while (j < line.length && (line[j].isLetterOrDigit() || line[j] == '_' || line[j] == '-')) {
+                            j++
+                        }
+                        val word = line.substring(i, j)
+                        val isKey = j < line.length && line[j] == ':' && !line.startsWith("://", j)
+                        val color = when {
+                            isKey -> orbit.codeKey
+                            word in CODE_COMMANDS -> orbit.codeCommand
+                            word.first().isUpperCase() -> orbit.codeIdentifier
+                            else -> baseColor
+                        }
+                        withStyle(SpanStyle(color = color)) { append(word) }
+                        i = j
+                    }
+                    ch.isDigit() -> {
+                        var j = i
+                        while (j < line.length && (line[j].isDigit() || line[j] == '.')) j++
+                        withStyle(SpanStyle(color = orbit.codeValue)) {
+                            append(line.substring(i, j))
+                        }
+                        i = j
+                    }
+                    else -> {
+                        withStyle(SpanStyle(color = baseColor)) { append(ch) }
+                        i++
+                    }
+                }
+            }
+        }
+        if (lineIdx < lines.lastIndex) append('\n')
+    }
+}

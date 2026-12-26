@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/aeronote-domain",
+    "crates/aeronote-storage",
+    "crates/aeronote-crypto",
+    "crates/aeronote-sync",
+    "crates/aeronote-app",
+    "crates/aeronote-mcp",
+    "crates/aeronote-ffi",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/soulis-1256/AeroNote"
+authors = ["AeroNote Contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[workspace.dependencies]
+# Internal workspace crates (strict hexagonal dependency graph)
+aeronote-domain = { path = "crates/aeronote-domain" }
+aeronote-storage = { path = "crates/aeronote-storage" }
+aeronote-crypto = { path = "crates/aeronote-crypto" }
+aeronote-sync = { path = "crates/aeronote-sync" }
+aeronote-app = { path = "crates/aeronote-app" }
+aeronote-mcp = { path = "crates/aeronote-mcp" }
+
+# Phase 1: Core engine dependencies
+uuid = { version = "1", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_yaml_ng = "0.10"
+notify = "9"
+notify-debouncer-mini = "0.8"
+blake3 = "1.8"
+tempfile = "3"
+
+argon2 = "0.6"
+chacha20poly1305 = { version = "0.11", features = ["alloc", "getrandom", "zeroize"] }
+getrandom = "0.4"
+zeroize = { version = "1.8", features = ["derive"] }
+
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+interprocess = { version = "2.4", features = ["tokio"] }
+toml = "1.2"
+dirs = "7"
+
+# Phase 2: MCP server dependencies
+rmcp = { version = "3.13", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+schemars = "1"
+axum = "0.8"
+tokio-util = "0.7"
+
+# Phase 3: Pure-LAN sync dependencies
+iroh = "1.7"
+iroh-mdns-address-lookup = "0.6"
+postcard = { version = "1.2", features = ["alloc"] }
+spake2 = "0.4"
+diffy = "0.5"
+hmac = "0.13"
+sha2 = "0.11"
+data-encoding = "2"
+qrcode = "0.15"
+futures-util = "0.3"
+proptest = "1"
+
+# Phase 5: Android UniFFI async bindings
+uniffi = { version = "0.33", features = ["tokio"] }
+
+# Phase 4: Desktop GPUI dependencies (unified on gpui-pre 0.3.16 across gpui-component & gpui-tray)
+gpui = { package = "gpui-pre", version = "0.3.16" }
+gpui-platform = { package = "gpui-pre-platform", version = "0.3.16" }
+gpui-component = { version = "0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui-tray = { version = "0.3.0", default-features = false, features = ["gpui-kit"] }
+clap = { version = "4", features = ["derive"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

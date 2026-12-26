@@ -1,0 +1,22 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="6dp">
+    <LinearLayout android:id="@+id/card" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:minHeight="48dp" android:orientation="vertical"
+        android:background="@drawable/widget_row" android:gravity="center_vertical"
+        android:paddingHorizontal="14dp" android:paddingVertical="8dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical">
+            <TextView android:id="@+id/note_title" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:textSize="15sp" android:fontFamily="sans-serif-medium"
+                android:textColor="@color/widget_text" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/note_meta" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:textSize="12sp" android:paddingStart="6dp"
+                android:textColor="@color/widget_text" android:maxLines="1" />
+        </LinearLayout>
+        <TextView android:id="@+id/note_preview" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textSize="13sp" android:layout_marginTop="2dp"
+            android:textColor="@color/widget_text" android:alpha="0.8" android:maxLines="1" android:ellipsize="end" />
+        <include android:id="@+id/first_task" layout="@layout/widget_task" />
+        <include android:id="@+id/second_task" layout="@layout/widget_task" />
+    </LinearLayout>
+</FrameLayout>

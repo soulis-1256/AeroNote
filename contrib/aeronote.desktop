@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AeroNote
+GenericName=Notes
+Comment=Fast local-first Markdown notes with LAN sync and Private Vault
+Exec=aeronote
+Icon=aeronote
+Terminal=false
+Categories=Utility;Office;TextEditor;
+Keywords=notes;markdown;sync;mcp;vault;
+StartupWMClass=aeronote-expanded

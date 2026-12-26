@@ -1,0 +1,12 @@
+<resources>
+    <color name="widget_tile_0">#373B65</color>
+    <color name="widget_tile_1">#635130</color>
+    <color name="widget_tile_2">#244C42</color>
+    <color name="widget_tile_3">#683E42</color>
+    <color name="widget_tile_4">#513960</color>
+    <color name="widget_text">#EFF1FF</color>
+    <color name="widget_paper">#181A2B</color>
+    <color name="widget_panel">#202338</color>
+    <color name="widget_primary">#A9B3FF</color>
+    <color name="widget_on_primary">#14193E</color>
+</resources>

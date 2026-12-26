@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">AeroNote</string>
+    <string name="widget_description">Write a note, open recent public notes or check off pinned tasks.</string>
+    <string name="widget_new">New note</string>
+    <string name="widget_checklist">New checklist</string>
+    <string name="widget_notes">Notes</string>
+    <string name="widget_empty">No public notes yet</string>
+    <string name="widget_pinned">Pinned</string>
+    <string name="widget_untitled">Untitled</string>
+    <string name="widget_progress">%1$d of %2$d</string>
+    <string name="widget_list">Checklist</string>
+    <string name="widget_check">Check %1$s</string>
+    <string name="widget_uncheck">Uncheck %1$s</string>
+</resources>

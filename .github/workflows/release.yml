@@ -1,0 +1,306 @@
+# Automated Android APK signing in CI is enabled via repository Secrets:
+#   ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+# and repository Variable:
+#   ANDROID_CI_RELEASE = true
+#
+# Releases run on refs/heads/main (triggered automatically when pushing a tagged commit via
+# `git push --atomic origin main vX.Y.Z`, or manually via workflow_dispatch on main) so
+# GitHub Actions caches for Rust release deps, Gradle, cargo-ndk, and Android SDK persist
+# across every release tag instead of rebuilding from a cold cache per tag.
+
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  detect-release:
+    name: Detect Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+      - name: Resolve release tag
+        id: resolve
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            TAG="$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1)"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-linux:
+    name: Build Desktop (Linux x86_64)
+    needs: [detect-release]
+    if: needs.detect-release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-release.outputs.tag }}
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lld \
+            pkg-config \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libudev-dev \
+            libdbus-1-dev \
+            libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-linux
+      - name: Build release binary
+        run: cargo build --release --locked -p aeronote-desktop
+      - name: Install nFPM packager
+        run: |
+          NFPM_VER="2.49.0"
+          curl -fsSL -o /tmp/nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VER}/nfpm_${NFPM_VER}_amd64.deb"
+          sudo dpkg -i /tmp/nfpm.deb
+      - name: Package tarball and native distro packages (.deb, .rpm, .pkg.tar.zst)
+        env:
+          TAG: ${{ needs.detect-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          strip target/release/aeronote || true
+          VERSION="${TAG#v}"
+          export VERSION
+          STAGE="aeronote-${TAG}-linux-x86_64"
+          mkdir -p "dist/${STAGE}/bin" "dist/${STAGE}/contrib" "dist/${STAGE}/scripts"
+          install -Dm755 target/release/aeronote "dist/${STAGE}/bin/aeronote"
+          install -Dm644 contrib/aeronote.desktop "dist/${STAGE}/contrib/aeronote.desktop"
+          install -Dm644 apps/desktop/icons/128x128.png "dist/${STAGE}/contrib/aeronote.png"
+          install -Dm644 apps/desktop/icons/aeronote.svg "dist/${STAGE}/contrib/aeronote.svg"
+          install -Dm755 scripts/install.sh "dist/${STAGE}/scripts/install.sh"
+          install -Dm644 LICENSE README.md THIRD_PARTY_NOTICES.md "dist/${STAGE}/"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+          rm -rf "dist/${STAGE}"
+
+          nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+          nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+          nfpm package -f packaging/nfpm.yaml -p archlinux -t dist/
+
+          cp scripts/install.sh dist/install.sh
+          ls -lh dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-linux
+          path: dist/*
+
+  build-windows:
+    name: Build Desktop (Windows x86_64)
+    needs: [detect-release]
+    if: needs.detect-release.outputs.tag != ''
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-release.outputs.tag }}
+      - name: Exclude Rust directories from Windows Defender
+        shell: pwsh
+        run: |
+          foreach ($dir in @("$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$PWD\target")) {
+            try { Add-MpPreference -ExclusionPath $dir } catch { Write-Host "Defender exclusion skipped for ${dir}: $_" }
+          }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-windows
+      - name: Configure Windows linker
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (-not (Get-Command lld-link -ErrorAction SilentlyContinue)) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+      - name: Build release binary
+        run: cargo build --release --locked -p aeronote-desktop
+      - name: Package zip
+        shell: pwsh
+        env:
+          TAG: ${{ needs.detect-release.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "aeronote-$env:TAG-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "dist\$stage" | Out-Null
+          Copy-Item "target\release\aeronote.exe" "dist\$stage\aeronote.exe"
+          Copy-Item "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md" "dist\$stage\"
+          $zipPath = "dist\$stage.zip"
+          Compress-Archive -Path "dist\$stage" -DestinationPath $zipPath -Force
+          Remove-Item -Recurse -Force "dist\$stage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows
+          path: dist/*.zip
+
+  build-android:
+    name: Build Android (Signed APK)
+    needs: [detect-release]
+    if: needs.detect-release.outputs.tag != '' && vars.ANDROID_CI_RELEASE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-release.outputs.tag }}
+      - name: Install host linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Ensure Android SDK & NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -f "${SDK}/licenses/android-sdk-license" || ! -f "${SDK}/licenses/android-sdk-preview-license" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+          MISSING=()
+          compgen -G "${SDK}/platforms/android-37*" >/dev/null || MISSING+=("platforms;android-37")
+          compgen -G "${SDK}/build-tools/37.*" >/dev/null || MISSING+=("build-tools;37.0.0")
+          [[ -d "${SDK}/ndk/29.0.14206865" ]] || MISSING+=("ndk;29.0.14206865")
+          [[ -d "${SDK}/platform-tools" ]] || MISSING+=("platform-tools")
+          if [[ ${#MISSING[@]} -gt 0 ]]; then
+            echo "Installing missing Android SDK packages: ${MISSING[*]}"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "${MISSING[@]}"
+          else
+            echo "All required Android SDK/NDK packages are preinstalled in ${SDK}"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-jni-arm64
+      - name: Cache cargo-ndk binary
+        id: cache-cargo-ndk
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-v1-${{ runner.os }}
+      - name: Install cargo-ndk
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --locked
+      - name: Resolve UniFFI version
+        id: uniffi
+        run: |
+          VER="$(awk '/^name = "uniffi"$/ {getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+      - name: Cache uniffi-bindgen binary
+        id: cache-uniffi-bindgen
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/uniffi-bindgen
+          key: uniffi-bindgen-${{ steps.uniffi.outputs.version }}-v1-${{ runner.os }}
+      - name: Build uniffi-bindgen binary
+        if: steps.cache-uniffi-bindgen.outputs.cache-hit != 'true'
+        run: |
+          cargo build --locked -p aeronote-ffi --features bindgen-cli --bin uniffi-bindgen
+          install -m 755 target/debug/uniffi-bindgen ~/.cargo/bin/uniffi-bindgen
+      - name: Build JNI libraries
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
+          ANDROID_ABIS: arm64-v8a
+        run: UNIFFI_BINDGEN_BIN="$HOME/.cargo/bin/uniffi-bindgen" bash apps/android/scripts/build-rust-jni.sh release
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
+          TAG: ${{ needs.detect-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_TMP="$(mktemp /tmp/aeronote-release.XXXXXX.jks)"
+          trap 'rm -f "$KEYSTORE_TMP"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_TMP"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_TMP"
+          TOTAL_MB="$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo)"
+          GRADLE_XMX_GB=$(( TOTAL_MB >= 14000 ? 8 : 4 ))
+          (cd apps/android && ./gradlew assembleRelease -x lintVitalRelease --no-daemon \
+            "-Dorg.gradle.jvmargs=-Xmx${GRADLE_XMX_GB}g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" \
+            "-Dkotlin.daemon.jvmargs=-Xmx2g" \
+            -Dorg.gradle.vfs.watch=false)
+          mkdir -p dist
+          cp apps/android/app/build/outputs/apk/release/app-release.apk "dist/aeronote-${TAG}-android.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-android
+          path: dist/*.apk
+
+  publish-release:
+    name: Upload Release Assets
+    needs: [detect-release, build-linux, build-windows, build-android]
+    if: >-
+      always() &&
+      needs.detect-release.outputs.tag != '' &&
+      needs.build-linux.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect-release.outputs.tag }}
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate unified SHA256SUMS and attach assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.detect-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd dist && rm -f SHA256SUMS && sha256sum * > SHA256SUMS)
+          ls -lh dist/
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --title "AeroNote ${TAG}" \
+              --generate-notes
+          fi

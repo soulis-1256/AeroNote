@@ -1,0 +1,100 @@
+# AeroNote Architecture
+
+AeroNote is a local-first Markdown note workspace built around a single Rust core (`crates/`) shared across a native GPUI desktop app (`apps/desktop`), a native Kotlin/Compose Android app (`apps/android` via UniFFI), a CLI, and an MCP server.
+
+For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool schemas, and runtime constants, see [SPEC.md](SPEC.md).
+
+---
+
+## 1. Core Principles
+
+1. **Markdown files are the source of truth.** Regular notes are plain UTF-8 `.md` files with YAML frontmatter. SQLite (`index.db`) is strictly a disposable derived cache that can be deleted and rebuilt from disk without data loss.
+2. **Hexagonal crate boundaries.** Dependencies flow inward toward `aeronote-domain`. Core crates never import UI toolkits, FFI bindings, or platform tray/Android APIs.
+3. **One engine everywhere.** Storage, FTS5 search, Private Vault encryption, and LAN sync live exclusively in Rust (`AeroNoteEngine`). Desktop, Android, CLI, and MCP are thin adapters - zero sync or crypto logic is duplicated in Kotlin.
+4. **No opaque CRDT blobs.** Notes sync as discrete files using BLAKE3 hashes, Hybrid Logical Clocks (HLC), and deterministic 3-way line merging (`diffy`) with explicit conflict copies rather than silent overwrites.
+
+---
+
+## 2. Workspace Crate Graph
+
+```text
+                    ┌──────────────────┐
+                    │ aeronote-domain │  (pure types, NoteId, Hlc, traits, errors)
+                    └────────▲─────────┘
+             ┌───────────────┼───────────────┐
+             │               │               │
+   ┌─────────┴────────┐ ┌────┴───────────┐ ┌─┴──────────────┐
+   │aeronote-storage │ │aeronote-crypto│ │ aeronote-sync │
+   │ .md, notify,FTS5 │ │Argon2id,AEAD   │ │iroh LAN,diffy  │
+   └─────────▲────────┘ └────▲───────────┘ └─▲──────────────┘
+             └───────────────┼───────────────┘
+                    ┌────────┴─────────┐
+                    │  aeronote-app   │  (AeroNoteEngine, EventBus, AutoSync, IPC)
+                    └────────▲─────────┘
+         ┌───────────────────┼───────────────────┐
+         │                   │                   │
+┌────────┴────────┐ ┌────────┴────────┐ ┌────────┴────────┐
+│  apps/desktop   │ │  aeronote-mcp  │ │  aeronote-ffi  │
+│ GPUI+tray+CLI   │ │  rmcp server    │ │  UniFFI 0.33    │
+└─────────────────┘ └─────────────────┘ └────────▲────────┘
+                                                 │
+                                        ┌────────┴────────┐
+                                        │  apps/android   │
+                                        │ Compose M3 Exp. │
+                                        └─────────────────┘
+```
+
+| Crate / App | Role |
+| --- | --- |
+| `aeronote-domain` | Pure entities (`Note`, `Frontmatter`, `NoteId`, `Hlc`, `PeerId`, `ConflictRecord`), domain errors, and port traits (zero I/O or async). |
+| `aeronote-storage` | `.md` + YAML frontmatter codec, atomic write-fsync-rename, `notify` file watcher with self-write suppression, disposable SQLite FTS5 index & sync snapshots. |
+| `aeronote-crypto` | Argon2id KDF, KEK/DEK wrapping, per-file XChaCha20-Poly1305 `.md.enc` envelope, zeroizing key handles. |
+| `aeronote-sync` | LAN-only `iroh` QUIC + TLS 1.3 transport, mDNS discovery, Ed25519 peer pinning, QR/SPAKE2 pairing, manifest diffing, 3-way merge, tombstone GC. |
+| `aeronote-app` | Unified `AeroNoteEngine` facade, broadcast `EngineEvent` stream, auto-sync scheduler, trash/recovery, auto-lock watchdog, single-instance local IPC. |
+| `aeronote-mcp` | Official Rust MCP server (`rmcp`) over `stdio` (with live IPC forwarding) and optional loopback Streamable HTTP. |
+| `aeronote-ffi` | Async UniFFI bindings bridging `AeroNoteEngine` to Android Kotlin (`suspend` functions + event callbacks). |
+| `apps/desktop` | GPUI desktop app (Compact Tray Popover + Expanded Studio), `gpui-tray`, Hyprland window rules, Dux Matugen theme sync, CLI (`toggle`, `mcp`). |
+| `apps/android` | Kotlin + Jetpack Compose + Material 3 Expressive (`1.5.0`), home-screen widget, `BiometricPrompt` + `AndroidKeyStore`, CameraX QR pairing, `MulticastLock`. |
+
+---
+
+## 3. Storage & Private Vault
+
+- **Public notes** live as `<slug>.md` in the vault root (and `archive/<slug>.md` when archived) with a stable UUIDv7 `id` in YAML frontmatter (renaming externally never breaks identity or sync). Public images live in `attachments/`. External `.md` files dropped into the vault are automatically discovered and indexed while preserving unknown frontmatter keys.
+- **Atomic writes & self-write suppression:** Saves write to a temporary file on the same filesystem, `sync_all()`, and atomically `rename()`. Sensitive files (`device.toml`, `settings.toml`, `private/vault.key`) are created with owner-only (`0600`) permissions on Unix. A short-lived `(path, blake3)` ring buffer suppresses watcher loops on AeroNote's own writes while immediately reloading edits from Neovim, git, or MCP.
+- **Private Vault (KEK/DEK hierarchy):** A 4-digit PIN derives a 256-bit KEK via Argon2id, which unwraps a single 256-bit DEK stored in `private/vault.key`. Each private note is stored as `private/<uuid>.md.enc` (UUID filename hides the title) and each private image as `private/attachments/<uuid>.enc`, both encrypted with XChaCha20-Poly1305. Changing the PIN re-wraps only the DEK; locking immediately zeroizes the DEK in memory. This isolates private notes from plain-text disk storage, search, widgets, and MCP, while prioritizing fast unlock over resistance to offline brute-forcing of an exfiltrated `vault.key`.
+
+---
+
+## 4. LAN-Only Sync & Conflict Resolution
+
+- Uses `iroh` with `presets::Minimal` (zero global relays, zero cloud coordination) and `iroh-mdns-address-lookup` on the local subnet, plus optional manual remote IP/Tailscale peer hints.
+- Every device has a persistent Ed25519 `EndpointId` (`device.toml`). Incoming sync connections from unpaired peers are rejected before reading application frames.
+- Paired devices exchange compact `postcard` manifests (`NoteId`, BLAKE3 hash, HLC, tombstone flag) over QUIC:
+  - One-sided changes fast-forward atomically.
+  - Concurrent public edits merge frontmatter per-field (set union for tags) and run 3-way line merge (`diffy`). Overlapping line conflicts preserve local text, create an explicit conflict sibling, and surface an A/B side-by-side resolver in Desktop and Android.
+  - Private `.md.enc` files sync as opaque ciphertext without requiring either device to unlock its vault.
+
+---
+
+## 5. Desktop (`apps/desktop`) & Android (`apps/android`)
+
+### Dual-Mode Desktop Surfaces (GPUI)
+
+Both surfaces share a single `Entity<AppStore>` so active note, caret/scroll state, unsaved edits, and search query carry seamlessly across Expand ↔ Collapse:
+
+- **Compact Tray Popover (`396 × 550 px`):** Anchored beside the system tray (`gpui-tray` via StatusNotifierItem on Linux, `Shell_NotifyIconW` on Windows). The system tray icon dynamically tints from `theme.accent` on Dark/Light and Dux Matugen updates.
+- **Expanded Studio (`1080 × 700 px`, resizable):** Pinned left navigation rail (`74 px`), pinned top horizontal Notes Shelf (real `.overflow_x_scroll()` viewport with smooth wheel/trackpad momentum and a custom slim horizontal scrollbar on overflow), pinned left Inspector column, and body-only vertical Markdown scrolling.
+- **Unified Card Anatomy:** Compact, Studio, and Android cards all align titles flush left, place the Lucide `bot-message-square` AI-edited icon + pin/lock + relative time in the top-right meta cluster, and render `#tag` chips (left) + checklist `done/total` counter (right) along the bottom row.
+- **Dux Matugen Sync (Linux):** Polls `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz to tint chrome, buttons, and the tray icon while intentionally preserving the 5 distinct note tile colors. While active, the manual Dark/Light toggle is disabled with an explanatory hover tooltip.
+
+### Android App
+
+Native Kotlin + Jetpack Compose + Material 3 Expressive (`material3 1.5.0`) backed by `aeronote-ffi` (UniFFI). Shares the same 5-color note tile palette (preserved even with Android Material You dynamic color), includes a responsive RemoteViews home-screen widget for active public notes, `BiometricPrompt` + `AndroidKeyStore` vault unlock, CameraX QR pairing, and lifecycle-scoped `WifiManager.MulticastLock` management.
+
+---
+
+## 6. Verification & Quality Gates
+
+- Workspace lints enforce Edition 2024, `clippy::pedantic`, `#![deny(unsafe_code)]` across core crates, and `#![deny(clippy::unwrap_used)]` in non-test library code.
+- `make ci` runs `cargo fmt --check`, `cargo check --workspace --all-targets` (`-Dwarnings`), `cargo clippy --workspace --all-targets -- -D warnings`, headless Rust workspace tests (domain codecs, atomic storage/FTS5, crypto tamper/rotation, `proptest` LAN sync convergence, MCP JSON-RPC & vault security boundaries, GPUI layout/scroll/Matugen invariants), plus Android Kotlin compilation and JVM unit tests.

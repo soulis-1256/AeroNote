@@ -1,0 +1,2481 @@
+mod autoscroll;
+pub mod compact;
+pub mod morph_button;
+mod motion;
+pub mod panels;
+pub mod studio;
+pub mod tooltip;
+
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use aeronote_domain::NoteId;
+use aeronote_sync::{InlineConflictSegment, QrMatrix};
+use gpui::{
+    AnimationExt, AnyElement, App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem,
+    CursorStyle, Div, ElementId, Entity, ExternalPaths, Focusable, FontStyle, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
+    PathPromptOptions, ResizeEdge, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, Subscription,
+    Window, div, img, prelude::FluentBuilder as _, px, svg,
+};
+use gpui_component::input::{EditorState, InputEvent, InputHighlighterFactory, InputState};
+use gpui_component::theme::Theme;
+
+use crate::markdown::{
+    ActiveFormats, CodeTokenKind, FormatAction, InlineSpan, MdBlock, OrbitMarkdownHighlighter,
+    compute_list_enter_edit, compute_markdown_format, detect_active_formats, parse_inline_spans,
+    parse_markdown_blocks, tokenize_code_line,
+};
+use crate::store::{
+    ActiveDialog, AppStore, EditorViewMode, InlineConflictState, NavDestination, NoteTab,
+    ToastAction,
+};
+use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
+use crate::views::tooltip::OrbitTooltipExt as _;
+
+/// Shared input entities for modal dialogs (owned per window so GPUI text fields work cleanly).
+#[allow(clippy::struct_field_names)]
+pub struct ModalInputs {
+    menus: panels::Dropdowns,
+    pub tag_input: Entity<InputState>,
+    pub pair_pin_input: Entity<InputState>,
+    pub remote_input: Entity<InputState>,
+    pub device_name_input: Entity<InputState>,
+}
+
+impl ModalInputs {
+    /// Creates all modal & settings `InputState` entities for a window.
+    pub fn new(
+        device_name: &str,
+        _store: &Entity<AppStore>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("New tag name…"));
+        let pair_pin_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Enter 6-digit PIN"));
+        let device_name_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Device name");
+            st.set_value(device_name.to_owned(), window, cx);
+            st
+        });
+        Self {
+            menus: panels::Dropdowns::default(),
+            remote_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Tailscale IP or hostname")),
+            tag_input,
+            pair_pin_input,
+            device_name_input,
+        }
+    }
+
+    /// Clears sensitive/transient modal text buffers whenever a modal closes or cancels.
+    pub fn clear_transient(&self, window: &mut Window, cx: &mut App) {
+        for input in [&self.tag_input, &self.pair_pin_input] {
+            input.update(cx, |i, cx| {
+                if !i.value().is_empty() {
+                    i.set_value("", window, cx);
+                }
+            });
+        }
+    }
+
+    /// Focuses the primary input for newly opened dialogs (or `root_focus` for keypad modals).
+    pub fn focus_for_dialog(
+        &self,
+        dialog: &ActiveDialog,
+        root_focus: &gpui::FocusHandle,
+        store: &Entity<AppStore>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match dialog {
+            ActiveDialog::AddTag => {
+                self.tag_input.update(cx, |i, cx| i.focus(window, cx));
+            }
+            ActiveDialog::PairWithPeer { .. } => {
+                self.pair_pin_input.update(cx, |i, cx| i.focus(window, cx));
+            }
+            ActiveDialog::PeerInfo(peer) => {
+                let address = store
+                    .read(cx)
+                    .settings
+                    .remote_addresses
+                    .get(peer.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                self.remote_input
+                    .update(cx, |field, cx| field.set_value(address, window, cx));
+                root_focus.focus(window, cx);
+            }
+            ActiveDialog::ShowPairing
+            | ActiveDialog::Trash
+            | ActiveDialog::Purge(_)
+            | ActiveDialog::VaultGate { .. }
+            | ActiveDialog::ConfirmMcpVault
+            | ActiveDialog::ConfirmDelete(_)
+            | ActiveDialog::ConfirmBulkDelete
+            | ActiveDialog::ImagePreview { .. } => {
+                root_focus.focus(window, cx);
+            }
+            ActiveDialog::NewNoteMenu
+            | ActiveDialog::PeerSyncMenu(_)
+            | ActiveDialog::TagFilterMenu
+            | ActiveDialog::NoteMoreMenu(_)
+            | ActiveDialog::CardContextMenu { .. }
+            | ActiveDialog::SettingsPicker(_) => {}
+        }
+    }
+
+    /// Subscribes `Enter` key submission across modal and settings inputs.
+    pub fn subscribe_submit_handlers<V: 'static>(
+        &self,
+        store: &Entity<AppStore>,
+        window: &mut Window,
+        cx: &mut gpui::Context<V>,
+    ) -> Vec<Subscription> {
+        let mut subs = Vec::new();
+
+        // AddTag: Enter submits tag
+        let st_tag = store.clone();
+        subs.push(cx.subscribe_in(
+            &self.tag_input,
+            window,
+            move |_this, entity, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let val = entity.read(cx).value().to_string();
+                    entity.update(cx, |i, cx| i.set_value("", window, cx));
+                    st_tag.update(cx, |s, cx| s.add_tag_to_active(&val, cx));
+                }
+            },
+        ));
+
+        // PairWithPeer PIN: Enter submits
+        let st_pair_pin = store.clone();
+        subs.push(cx.subscribe_in(
+            &self.pair_pin_input,
+            window,
+            move |_this, entity, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let peer_id = match &st_pair_pin.read(cx).dialog {
+                        Some(ActiveDialog::PairWithPeer { peer_id, .. }) => Some(peer_id.clone()),
+                        _ => None,
+                    };
+                    if let Some(pid) = peer_id {
+                        let pin_val = entity.read(cx).value().to_string();
+                        st_pair_pin.update(cx, |s, cx| s.pair_with_pin(&pid, &pin_val, cx));
+                    }
+                }
+            },
+        ));
+
+        // Settings device name: Enter saves
+        let st_dev = store.clone();
+        subs.push(cx.subscribe_in(
+            &self.device_name_input,
+            window,
+            move |_this, entity, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let val = entity.read(cx).value().to_string();
+                    st_dev.update(cx, |s, cx| s.update_device_name(&val, cx));
+                }
+            },
+        ));
+
+        subs
+    }
+}
+
+/// Builds a rope-backed `EditorState` configured for Orbit Markdown editing with
+/// real-time `OrbitMarkdownHighlighter` syntax highlighting, soft wrapping, and no line gutter.
+pub fn create_markdown_editor(
+    dark: bool,
+    initial_body: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<EditorState> {
+    let initial = initial_body.to_owned();
+    cx.new(|cx| {
+        let mut state = EditorState::new(window, cx)
+            .language("markdown")
+            .line_number(false)
+            .folding(false)
+            .soft_wrap(true)
+            .placeholder("What’s on your mind?");
+        let factory: InputHighlighterFactory =
+            Rc::new(move |_| Some(Box::new(OrbitMarkdownHighlighter::new(dark))));
+        state.set_highlighter_factory(factory, cx);
+        state.set_highlighter("markdown", cx);
+        if !initial.is_empty() {
+            state.set_value(initial, window, cx);
+        }
+        state
+    })
+}
+
+/// A synced revision replaces the editor buffer without emitting a local edit.
+/// GPUI resets both the caret and viewport on `set_value`, so restore them together.
+fn sync_editor_body(
+    editor: &Entity<EditorState>,
+    body: String,
+    switched_note: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    editor.update(cx, |state, cx| {
+        if switched_note {
+            state.set_value(body, window, cx);
+            state.set_scroll_offset(gpui::Point::default(), cx);
+            return;
+        }
+        let old = state.value();
+        if crate::store::body_matches_disk(old.as_ref(), &body) {
+            return;
+        }
+
+        let mut offset = state.scroll_offset();
+        let selection = state.selected_range();
+        let reversed = state.is_selection_reversed();
+        let prefix = old
+            .bytes()
+            .zip(body.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let prefix = old.floor_char_boundary(prefix);
+        let suffix = old[prefix..]
+            .bytes()
+            .rev()
+            .zip(body[prefix..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old_end = old.ceil_char_boundary(old.len() - suffix);
+        let new_end = body.len() - (old.len() - old_end);
+        let project = |pos: usize| {
+            if pos <= prefix {
+                pos
+            } else if pos >= old_end {
+                new_end + (pos - old_end)
+            } else {
+                body.floor_char_boundary(pos.min(new_end))
+            }
+        };
+        let start = if !selection.is_empty() && prefix == old_end && selection.start == prefix {
+            new_end
+        } else {
+            project(selection.start)
+        };
+        let mapped = start..project(selection.end);
+
+        // A remote insertion/deletion above the viewport moves the same lines vertically.
+        if let (Some(rows), Some(height)) = (state.visible_row_range(), state.line_height())
+            && rows.start > 0
+            && old[..old_end].bytes().filter(|&b| b == b'\n').count() < rows.start
+        {
+            let lines = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
+            let removed = lines(&old[prefix..old_end]);
+            let inserted = lines(&body[prefix..new_end]);
+            offset.y += height * removed - height * inserted;
+        }
+        state.set_value(body, window, cx);
+        state.set_selected_range_with_direction(mapped, reversed, cx);
+        state.set_scroll_offset(offset, cx);
+    });
+}
+
+/// Refreshes the Markdown syntax highlighter colors when toggling Orbit Light ↔ Dark mode.
+pub fn update_editor_theme(editor: &Entity<EditorState>, dark: bool, cx: &mut App) {
+    editor.update(cx, |state, cx| {
+        let factory: InputHighlighterFactory =
+            Rc::new(move |_| Some(Box::new(OrbitMarkdownHighlighter::new(dark))));
+        state.set_highlighter_factory(factory, cx);
+        state.set_highlighter("markdown", cx);
+    });
+}
+
+/// Inserts one or more attached `(alt, rel_path)` Markdown image links at the current
+/// cursor position in `editor`, persists the note, and shows a confirmation toast.
+pub fn insert_markdown_images_in_editor(
+    attachments: &[(String, String)],
+    editor: &Entity<EditorState>,
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if attachments.is_empty() {
+        return;
+    }
+    let updated_body = editor.update(cx, |state, cx| {
+        let text = state.value().to_string();
+        let sel = state.selected_range();
+        let start = sel.start.min(text.len());
+        let needs_leading_nl = start > 0 && !text[..start].ends_with('\n');
+        let mut snippet = String::new();
+        if needs_leading_nl {
+            snippet.push('\n');
+        }
+        for (idx, (alt, rel_path)) in attachments.iter().enumerate() {
+            if idx > 0 {
+                snippet.push('\n');
+            }
+            let safe_alt = alt.replace(['[', ']', '\n', '\r'], " ");
+            let _ = write!(snippet, "![{safe_alt}]({rel_path})");
+        }
+        snippet.push('\n');
+        let caret = start + snippet.len();
+        state.set_selected_range(sel, cx);
+        state.replace(snippet, window, cx);
+        state.set_selected_range(caret..caret, cx);
+        state.focus(window, cx);
+        state.value().to_string()
+    });
+    let count = attachments.len();
+    store.update(cx, |s, cx| {
+        s.save_active_edits(None, Some(updated_body), cx);
+        s.show_toast(
+            if count == 1 {
+                "Image attached"
+            } else {
+                "Images attached"
+            },
+            cx,
+        );
+    });
+}
+
+/// Intercepts `Editor::on_paste` for clipboard images or copied image file paths.
+/// Returns `true` when image(s) were handled so plain-text pastes continue natively.
+pub fn handle_editor_paste(
+    item: &ClipboardItem,
+    editor: &Entity<EditorState>,
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let mut attached: Vec<(String, String)> = Vec::new();
+    let mut first_err: Option<String> = None;
+    let mut saw_image_entry = false;
+
+    for entry in &item.entries {
+        match entry {
+            ClipboardEntry::Image(clip_img) => {
+                saw_image_entry = true;
+                match store.update(cx, |s, _| s.import_image_bytes(&clip_img.bytes, "image")) {
+                    Ok(pair) => attached.push(pair),
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+            ClipboardEntry::ExternalPaths(ext_paths) => {
+                for path in ext_paths.paths() {
+                    if is_supported_image_file_path(path) {
+                        saw_image_entry = true;
+                        match store.update(cx, |s, _| s.import_image_file(path)) {
+                            Ok(pair) => attached.push(pair),
+                            Err(err) => {
+                                if first_err.is_none() {
+                                    first_err = Some(err);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ClipboardEntry::String(_) => {}
+        }
+    }
+
+    if !attached.is_empty() {
+        insert_markdown_images_in_editor(&attached, editor, store, window, cx);
+        return true;
+    }
+    if saw_image_entry {
+        if let Some(err) = first_err {
+            store.update(cx, |s, cx| s.show_toast(err, cx));
+        }
+        return true;
+    }
+    false
+}
+
+/// Imports image files dropped onto the desktop editor canvas via drag-and-drop.
+pub fn handle_dropped_paths(
+    paths: &ExternalPaths,
+    editor: &Entity<EditorState>,
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut attached = Vec::new();
+    let mut first_err = None;
+    for path in paths.paths() {
+        if !is_supported_image_file_path(path) {
+            continue;
+        }
+        match store.update(cx, |s, _| s.import_image_file(path)) {
+            Ok(pair) => attached.push(pair),
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    if !attached.is_empty() {
+        insert_markdown_images_in_editor(&attached, editor, store, window, cx);
+    } else if let Some(err) = first_err {
+        store.update(cx, |s, cx| s.show_toast(err, cx));
+    }
+}
+
+/// Opens the native OS file picker to attach one or more image files into the active note.
+pub fn pick_and_attach_images(
+    editor: Entity<EditorState>,
+    store: Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if store.read(cx).file_dialog_open {
+        return;
+    }
+    store.update(cx, |s, _| s.file_dialog_open = true);
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(SharedString::from("Attach image")),
+    });
+    let window_handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let selected = prompt.await.ok().and_then(Result::ok).flatten();
+        cx.update(|cx| {
+            store.update(cx, |s, _| s.finish_file_dialog());
+            let Some(paths) = selected else {
+                return;
+            };
+            let mut attached = Vec::new();
+            let mut first_err = None;
+            for path in &paths {
+                match store.update(cx, |s, _| s.import_image_file(path)) {
+                    Ok(pair) => attached.push(pair),
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+            if !attached.is_empty() {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    insert_markdown_images_in_editor(&attached, &editor, &store, window, cx);
+                });
+            } else if let Some(err) = first_err {
+                store.update(cx, |s, cx| s.show_toast(err, cx));
+            }
+        });
+    })
+    .detach();
+}
+
+fn is_supported_image_file_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| aeronote_app::storage::AttachmentFormat::from_extension(ext).is_some())
+}
+
+/// Applies an Orbit Markdown `FormatAction` to `editor` using minimal UTF-8 byte-range edits
+/// (wrapping/unwrapping inline delimiters with centered caret, toggling/swapping block prefixes)
+/// while preserving native undo history, scroll offset, and persisting via `AppStore`.
+pub fn apply_format_action(
+    action: FormatAction,
+    editor: &Entity<EditorState>,
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let updated_body = editor.update(cx, |state, cx| {
+        let text = state.value().to_string();
+        let selection = state.selected_range();
+        let edit = compute_markdown_format(&text, selection, action);
+        state.set_selected_range(edit.replace_range, cx);
+        state.replace(edit.replacement, window, cx);
+        state.set_selected_range(edit.new_selection, cx);
+        state.focus(window, cx);
+        state.value().to_string()
+    });
+    store.update(cx, |s, cx| {
+        s.save_active_edits(None, Some(updated_body), cx);
+    });
+}
+
+/// Handles pressing Enter inside a numbered list, bullet list, or checklist line in `editor`.
+/// Returns `true` if the Enter key was handled by list auto-continuation / exit.
+pub fn apply_list_enter(
+    editor: &Entity<EditorState>,
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let maybe_updated = editor.update(cx, |state, cx| {
+        let text = state.value().to_string();
+        let selection = state.selected_range();
+        let edit = compute_list_enter_edit(&text, selection)?;
+        state.set_selected_range(edit.replace_range, cx);
+        state.replace(edit.replacement, window, cx);
+        state.set_selected_range(edit.new_selection, cx);
+        Some(state.value().to_string())
+    });
+    if let Some(updated_body) = maybe_updated {
+        store.update(cx, |s, cx| {
+            s.save_active_edits(None, Some(updated_body), cx);
+        });
+        return true;
+    }
+    false
+}
+
+/// Intercepts `Enter` (list continuation/exit) and `Ctrl+B`/`Ctrl+I` (inline Markdown)
+/// BEFORE `gpui-component`'s built-in `Input` keybindings (`Enter`, `MoveLeft`) consume them.
+pub fn install_editor_keystroke_interceptor(
+    window: &Window,
+    body_editor: Entity<EditorState>,
+    store: Entity<AppStore>,
+    is_compact: bool,
+    cx: &mut App,
+) -> Subscription {
+    let my_window_id = window.window_handle().window_id();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if window.window_handle().window_id() != my_window_id {
+            return;
+        }
+        let ks = &event.keystroke;
+        let key = ks.key.as_str();
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        let body_focused = body_editor.read(cx).focus_handle(cx).is_focused(window);
+        if !body_focused {
+            return;
+        }
+        let can_edit_body = {
+            let s = store.read(cx);
+            s.dialog.is_none()
+                && s.nav == NavDestination::Notes
+                && s.active_note.is_some()
+                && s.editor_mode == EditorViewMode::Edit
+                && (!is_compact || s.compact_editing)
+        };
+        if !can_edit_body {
+            return;
+        }
+
+        if !ctrl && !ks.modifiers.alt && !ks.modifiers.shift && key == "enter" {
+            if apply_list_enter(&body_editor, &store, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if ctrl && !ks.modifiers.alt && !ks.modifiers.shift {
+            let action = match key {
+                "b" => Some(FormatAction::Bold),
+                "i" => Some(FormatAction::Italic),
+                _ => None,
+            };
+            if let Some(action) = action {
+                apply_format_action(action, &body_editor, &store, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        }
+    })
+}
+
+/// Renders the Orbit multi-select bulk actions bar shared by Compact Popover and Expanded Studio.
+#[allow(clippy::too_many_lines)]
+pub fn render_bulk_bar(
+    store: &Entity<AppStore>,
+    theme: &OrbitTheme,
+    compact: bool,
+    cx: &App,
+) -> AnyElement {
+    let state = store.read(cx);
+    let count = state.bulk_selected.len();
+    let is_done_tab = state.tab == NoteTab::Archive;
+    let store_cancel = store.clone();
+    let store_all = store.clone();
+    let store_pin = store.clone();
+    let store_done = store.clone();
+    let store_export = store.clone();
+    let store_del = store.clone();
+
+    div()
+        .w_full()
+        .h(px(if compact { 42.0 } else { 37.0 }))
+        .px(px(if compact { 10.0 } else { 8.0 }))
+        .rounded_full()
+        .bg(theme.select)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(if compact { 4.0 } else { 2.0 }))
+        .child(icon_btn_tip(
+            "bulk-cancel",
+            "close",
+            "Cancel selection (Esc)",
+            28.0,
+            15.0,
+            theme.ink,
+            None,
+            theme.hover,
+            move |_, _, cx| store_cancel.update(cx, AppStore::clear_bulk_selection),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
+                .truncate()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .child(format!("{count} selected")),
+        )
+        .child(icon_btn_tip(
+            "bulk-select-all",
+            "select",
+            "Select all",
+            28.0,
+            15.0,
+            theme.ink,
+            None,
+            theme.hover,
+            move |_, _, cx| store_all.update(cx, AppStore::bulk_select_all),
+        ))
+        .child(icon_btn_tip(
+            "bulk-pin",
+            "pin",
+            "Pin selected",
+            28.0,
+            15.0,
+            theme.ink,
+            None,
+            theme.hover,
+            move |_, _, cx| store_pin.update(cx, AppStore::bulk_toggle_pin),
+        ))
+        .child(icon_btn_tip(
+            "bulk-done",
+            if is_done_tab { "restore" } else { "archive" },
+            if is_done_tab {
+                "Unarchive selected"
+            } else {
+                "Archive selected"
+            },
+            28.0,
+            15.0,
+            theme.good,
+            None,
+            theme.hover,
+            move |_, _, cx| store_done.update(cx, AppStore::bulk_toggle_done),
+        ))
+        .child(icon_btn_tip(
+            "bulk-export",
+            "download",
+            "Export selected",
+            28.0,
+            15.0,
+            theme.ink,
+            None,
+            theme.hover,
+            move |_, _, cx| store_export.update(cx, AppStore::bulk_export),
+        ))
+        .child(icon_btn_tip(
+            "bulk-delete",
+            "trash",
+            "Delete selected",
+            28.0,
+            15.0,
+            theme.danger,
+            None,
+            theme.danger_bg,
+            move |_, _, cx| store_del.update(cx, AppStore::request_bulk_delete),
+        ))
+        .into_any_element()
+}
+
+/// Renders one of the canonical 24×24 Orbit SVG icons tinted with `color`.
+pub fn orbit_icon(name: &str, size_px: f32, color: Hsla) -> AnyElement {
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(px(size_px))
+        .text_color(color)
+        .flex_none()
+        .into_any_element()
+}
+
+/// Renders the canonical `AeroNote` "Free flight" brand mark tinted with `color`.
+pub fn orbit_mark(size_px: f32, color: Hsla) -> AnyElement {
+    svg()
+        .path("icons/aeronote-mark.svg")
+        .size(px(size_px))
+        .text_color(color)
+        .flex_none()
+        .into_any_element()
+}
+
+/// Renders the circular Orbit icon button without a tooltip.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_btn(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    btn_size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    hover_bg: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    icon_btn_tip(
+        id, icon_name, None, btn_size, icon_size, fg, bg, hover_bg, on_click,
+    )
+}
+
+/// Renders a circular Material 3 Expressive Orbit icon button with spring corner & tint morphing.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_btn_tip(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    tooltip: impl Into<Option<&'static str>>,
+    btn_size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    hover_bg: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    icon_btn_tip_side(
+        id,
+        icon_name,
+        tooltip,
+        tooltip::TooltipSide::Bottom,
+        btn_size,
+        icon_size,
+        fg,
+        bg,
+        hover_bg,
+        on_click,
+    )
+}
+
+/// Renders a circular Material 3 Expressive Orbit icon button with explicit tooltip placement.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_btn_tip_side(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    tooltip: impl Into<Option<&'static str>>,
+    tooltip_side: tooltip::TooltipSide,
+    btn_size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    hover_bg: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    motion::ExpressiveIconButton {
+        id: id.into(),
+        icon_name,
+        tooltip: tooltip.into(),
+        tooltip_side,
+        btn_size,
+        icon_size,
+        fg,
+        bg,
+        hover_bg,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
+}
+
+/// Renders an Orbit pill button (`.btn` / `.btn.primary`).
+#[allow(clippy::too_many_arguments)]
+pub fn pill_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon_name: Option<&str>,
+    height: f32,
+    bg: Hsla,
+    fg: Hsla,
+    border: Option<Hsla>,
+    hover_bg: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .h(px(height))
+        .px(px(14.0))
+        .rounded_full()
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .font_family(FONT_DISPLAY)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .flex_none()
+        .cursor_pointer()
+        .when_some(border, |el, b| el.border_1().border_color(b))
+        .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.rounded(px(9.0)))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(on_click)
+        .when_some(icon_name, |el, name| el.child(orbit_icon(name, 15.0, fg)))
+        .child(label.into())
+        .into_any_element()
+}
+
+fn archive_button(store: &Entity<AppStore>, tab: NoteTab, theme: &OrbitTheme) -> AnyElement {
+    let store = store.clone();
+    let archived = tab == NoteTab::Archive;
+    pill_btn(
+        "archive-navigation",
+        if archived { "Back to notes" } else { "Archive" },
+        Some(if archived { "left" } else { "archive" }),
+        36.0,
+        theme.soft,
+        theme.muted,
+        None,
+        theme.select,
+        move |_, _, cx| {
+            store.update(cx, |s, cx| {
+                s.set_tab(
+                    if archived {
+                        NoteTab::Active
+                    } else {
+                        NoteTab::Archive
+                    },
+                    cx,
+                );
+            });
+        },
+    )
+}
+
+/// Material 3 Expressive single-select Connected Button Group for `Active | Archived`
+/// in Expanded Studio's shelf header so switching collections never looks like an action
+/// that archives the currently selected note in the split layout below.
+fn render_studio_collection_tabs(
+    store: &Entity<AppStore>,
+    tab: NoteTab,
+    on_panel: bool,
+    theme: &OrbitTheme,
+) -> AnyElement {
+    let height = 34.0;
+    let outer_r = height * 0.5;
+    let idle_bg = if on_panel { theme.surface } else { theme.panel };
+    let hover_idle = theme.soft;
+    let active_bg = theme.select;
+    let hover_active = mix_hsla(theme.select, theme.accent, 0.14);
+    let (muted, accent) = (theme.muted, theme.accent);
+
+    let mut row = div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.5));
+
+    for (idx, (target, id, label, tip)) in [
+        (
+            NoteTab::Active,
+            "studio-tab-active",
+            "Active",
+            "Show active notes",
+        ),
+        (
+            NoteTab::Archive,
+            "studio-tab-archived",
+            "Archived",
+            "Show archived notes",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store_click = store.clone();
+        let selected = tab == target;
+        let is_first = idx == 0;
+        let hover_bg = if selected { hover_active } else { hover_idle };
+
+        row = row.child(
+            div()
+                .id(id)
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .text_size(px(12.5))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.rounded(px(10.0)))
+                .orbit_tooltip(tip)
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    store_click.update(cx, |s, cx| s.set_tab(target, cx));
+                })
+                .child(label)
+                .with_spring(
+                    id,
+                    SpringAnimation::new(SpringConfig::new(720.0, 46.0, 1.0)).to(selected),
+                    move |el, phase| {
+                        let p = phase.0.clamp(0.0, 1.0);
+                        let inner_r = 6.0 + (outer_r - 6.0) * p;
+                        let left_r = if is_first { outer_r } else { inner_r };
+                        let right_r = if is_first { inner_r } else { outer_r };
+                        el.px(px(13.0 + 2.0 * p))
+                            .rounded_tl(px(left_r))
+                            .rounded_bl(px(left_r))
+                            .rounded_tr(px(right_r))
+                            .rounded_br(px(right_r))
+                            .bg(mix_hsla(idle_bg, active_bg, p))
+                            .text_color(mix_hsla(muted, accent, p))
+                    },
+                ),
+        );
+    }
+
+    row.into_any_element()
+}
+
+fn empty_notes(
+    store: &Entity<AppStore>,
+    theme: &OrbitTheme,
+    cx: &App,
+    create: Option<AnyElement>,
+) -> AnyElement {
+    let state = store.read(cx);
+    let filtered = state.has_filter();
+    let archived = state.tab == NoteTab::Archive;
+    let (icon, title, detail) = if filtered {
+        (
+            "search",
+            "No matching notes",
+            "Try another search or clear your filters.",
+        )
+    } else if archived {
+        (
+            "archive",
+            "Your archive is empty",
+            "Notes you archive will appear here.",
+        )
+    } else if state.in_vault {
+        (
+            "lock",
+            "No private notes yet",
+            "Notes you create here are private.",
+        )
+    } else {
+        ("file", "No notes yet", "What’s on your mind?")
+    };
+    let store = store.clone();
+    let action = if filtered {
+        Some(pill_btn(
+            "empty-clear",
+            "Clear filters",
+            Some("close"),
+            38.0,
+            theme.soft,
+            theme.ink,
+            None,
+            theme.select,
+            move |_, _, cx| store.update(cx, AppStore::clear_filters),
+        ))
+    } else if archived {
+        Some(archive_button(&store, state.tab, theme))
+    } else {
+        create
+    };
+    div()
+        .id("empty-notes")
+        .debug_selector(|| "empty-notes".to_owned())
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .pb(px(28.0))
+        .child(
+            div()
+                .size(px(62.0))
+                .mb(px(8.0))
+                .rounded(px(22.0))
+                .bg(theme.select)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(orbit_icon(icon, 28.0, theme.accent)),
+        )
+        .child(
+            div()
+                .text_size(px(21.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(14.0))
+                .text_color(theme.muted)
+                .mb(px(12.0))
+                .child(detail),
+        )
+        .when_some(action, ParentElement::child)
+        .into_any_element()
+}
+
+fn menu_chevron(id: &'static str, open: bool, color: Hsla) -> impl IntoElement {
+    svg()
+        .path("icons/down.svg")
+        .size(px(15.0))
+        .flex_none()
+        .text_color(color)
+        .with_spring(
+            id,
+            SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(open),
+            |icon, phase| {
+                icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                    std::f32::consts::PI * phase.0,
+                )))
+            },
+        )
+}
+
+pub fn orbit_switch(
+    id: impl Into<ElementId>,
+    is_on: bool,
+    theme: &OrbitTheme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (soft, muted) = (theme.soft, theme.muted);
+    let (accent, on_accent) = (theme.accent, theme.on_accent);
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .group("switch")
+        .w(px(46.0))
+        .h(px(28.0))
+        .rounded_full()
+        .border_2()
+        .flex()
+        .items_center()
+        .flex_none()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(on_click)
+        .with_spring(
+            id,
+            SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(is_on),
+            move |track, phase| {
+                let p = phase.0.clamp(0.0, 1.0);
+                // Both thumb sizes stay centered on the circular ends of the track.
+                let center = px(12.0 + 18.0 * phase.0);
+                let radius = px(7.0 + 3.5 * phase.0);
+                track
+                    .bg(mix_hsla(soft, accent, p))
+                    .border_color(mix_hsla(muted, accent, p))
+                    .child(
+                        div()
+                            .id("thumb")
+                            .relative()
+                            .left(center - radius)
+                            .size(radius * 2.0)
+                            .rounded_full()
+                            .bg(mix_hsla(muted, on_accent, p))
+                            .group_hover("switch", move |s| {
+                                s.left(center - radius - px(1.0))
+                                    .size(radius * 2.0 + px(2.0))
+                            })
+                            .group_active("switch", move |s| {
+                                s.left(center - px(12.0)).size(px(24.0))
+                            }),
+                    )
+            },
+        )
+        .into_any_element()
+}
+
+pub fn orbit_switch_disabled(
+    id: impl Into<ElementId>,
+    is_on: bool,
+    tooltip: impl Into<SharedString>,
+    theme: &OrbitTheme,
+) -> AnyElement {
+    let (soft, muted) = (theme.soft, theme.muted);
+    let (accent, on_accent) = (theme.accent, theme.on_accent);
+    let center = if is_on { px(30.0) } else { px(12.0) };
+    let radius = if is_on { px(10.5) } else { px(7.0) };
+    let id_el = id.into();
+    let id_debug = id_el.to_string();
+    div()
+        .id(id_el)
+        .debug_selector(move || id_debug.clone())
+        .w(px(46.0))
+        .h(px(28.0))
+        .rounded_full()
+        .border_2()
+        .bg(if is_on { accent } else { soft })
+        .border_color(if is_on { accent } else { muted })
+        .opacity(0.42)
+        .flex()
+        .items_center()
+        .flex_none()
+        .cursor_default()
+        .orbit_tooltip(tooltip)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .relative()
+                .left(center - radius)
+                .size(radius * 2.0)
+                .rounded_full()
+                .bg(if is_on { on_accent } else { muted }),
+        )
+        .into_any_element()
+}
+
+/// Suppresses the native snapping editor caret ONLY while the smooth-caret-owned body editor is
+/// focused with an empty selection and Smooth Typing is enabled. Every other input (Search, Title,
+/// Tag, Settings, Modals, or range selections) keeps its crisp native Orbit caret.
+pub fn sync_smooth_caret_theme(
+    smooth_typing: bool,
+    editor: &Entity<EditorState>,
+    editor_mode: EditorViewMode,
+    has_dialog: bool,
+    theme: &OrbitTheme,
+    window: &Window,
+    cx: &mut App,
+) {
+    let editor_state = editor.read(cx);
+    let suppress_native = smooth_typing
+        && !cx.reduce_motion()
+        && editor_mode == EditorViewMode::Edit
+        && !has_dialog
+        && editor_state.focus_handle(cx).is_focused(window)
+        && editor_state.selected_range().is_empty();
+    // Note: `gpui-base` treats `alpha == 0.0` as unset and falls back to foreground; `0.001`
+    // passes the non-zero check while quantizing to 0/255 alpha (completely invisible).
+    Theme::global_mut(cx).colors.caret = if suppress_native {
+        gpui::hsla(0.0, 0.0, 0.0, 0.001)
+    } else {
+        theme.accent
+    };
+}
+
+/// Material 3 Expressive single-select Connected Button Group for `Edit | Preview`
+/// (with solid accent active fill for crisp contrast on both normal and Private Vault strips,
+/// swapping cleanly into the flat `"Resolving conflict"` pill during conflict resolution).
+fn render_mode_toggle(
+    store: &Entity<AppStore>,
+    mode: EditorViewMode,
+    theme: &OrbitTheme,
+    compact: bool,
+    tinted_surface: bool,
+) -> AnyElement {
+    let height = if compact { 33.0 } else { 36.0 };
+    if mode == EditorViewMode::ResolveConflict {
+        let pill_bg = if tinted_surface {
+            theme.surface.opacity(0.76)
+        } else {
+            theme.warn_bg
+        };
+        return div()
+            .flex_none()
+            .h(px(height))
+            .px(px(14.0))
+            .rounded_full()
+            .bg(pill_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.warn)
+            .child("Resolving conflict")
+            .into_any_element();
+    }
+
+    let outer_r = height * 0.5;
+    let base_pad = if compact { 14.0 } else { 18.0 };
+    let idle_bg = if tinted_surface {
+        theme.surface.opacity(0.68)
+    } else {
+        theme.panel
+    };
+    let hover_idle = theme.soft;
+    let active_bg = theme.accent;
+    let hover_active = theme.accent_hover;
+    let (muted, on_accent) = (theme.muted, theme.on_accent);
+
+    let mut row = div()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.5));
+
+    for (idx, (target, id, label)) in [
+        (EditorViewMode::Edit, "mode-seg-edit", "Edit"),
+        (EditorViewMode::Preview, "mode-seg-preview", "Preview"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store_click = store.clone();
+        let selected = mode == target;
+        let is_first = idx == 0;
+        let hover_bg = if selected { hover_active } else { hover_idle };
+
+        row = row.child(
+            div()
+                .id(id)
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .text_size(px(12.5))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.rounded(px(10.0)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    store_click.update(cx, |s, cx| s.set_editor_mode(target, cx));
+                })
+                .child(label)
+                .with_spring(
+                    id,
+                    SpringAnimation::new(SpringConfig::new(720.0, 46.0, 1.0)).to(selected),
+                    move |el, phase| {
+                        let p = phase.0.clamp(0.0, 1.0);
+                        let inner_r = 6.0 + (outer_r - 6.0) * p;
+                        let left_r = if is_first { outer_r } else { inner_r };
+                        let right_r = if is_first { inner_r } else { outer_r };
+                        el.px(px(base_pad + 2.5 * p))
+                            .rounded_tl(px(left_r))
+                            .rounded_bl(px(left_r))
+                            .rounded_tr(px(right_r))
+                            .rounded_br(px(right_r))
+                            .bg(mix_hsla(idle_bg, active_bg, p))
+                            .text_color(mix_hsla(muted, on_accent, p))
+                    },
+                ),
+        );
+    }
+
+    row.into_any_element()
+}
+
+/// Returns the active formatting flags at the current cursor/selection in `editor`.
+#[must_use]
+pub fn active_formats_for_editor(editor: &Entity<EditorState>, cx: &App) -> ActiveFormats {
+    let state = editor.read(cx);
+    let text = state.value();
+    let sel = state.selected_range();
+    detect_active_formats(&text, sel)
+}
+
+/// Renders a borderless Material 3 Expressive filled tonal text field:
+/// soft tonal container at rest (zero wireframe border) with a crisp accent focus ring while typing.
+pub fn orbit_text_field(
+    input: &Entity<InputState>,
+    prefix: Option<&'static str>,
+    height: f32,
+    theme: &OrbitTheme,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    div()
+        .w_full()
+        .h(px(height))
+        .px(px(14.0))
+        .rounded(px(if focused { 12.0 } else { 18.0 }))
+        .bg(theme.soft)
+        .border_2()
+        .border_color(if focused {
+            theme.accent
+        } else {
+            gpui::transparent_black()
+        })
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .when_some(prefix, |el, p| {
+            el.child(
+                div()
+                    .font_family(FONT_DISPLAY)
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if focused { theme.accent } else { theme.muted })
+                    .child(p),
+            )
+        })
+        .child(
+            div().flex_1().min_w_0().child(
+                gpui_component::input::Input::new(input)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .cleanable(false)
+                    .px_0()
+                    .py_0()
+                    .text_size(px(13.5))
+                    .text_color(theme.ink),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Callback invoked with `&mut App` from reusable Orbit UI chips/buttons.
+pub type AppCallback = Rc<dyn Fn(&mut App)>;
+
+/// Renders an expressive Orbit note tag pill with a semantic color dot, `#label`, and dedicated
+/// hoverable `×` remove action matching the polish of Orbit switches and dropdowns.
+#[allow(clippy::too_many_arguments)]
+pub fn render_editor_tag_chip(
+    id_prefix: &'static str,
+    idx: usize,
+    tag: &str,
+    theme: &OrbitTheme,
+    on_filter: Option<AppCallback>,
+    on_remove: AppCallback,
+) -> AnyElement {
+    let dot_color = theme.tag_fg(tag);
+    let hover_chip = theme.select;
+    let hover_rm = theme.hover;
+    let fg = theme.ink;
+    let muted = theme.muted;
+
+    div()
+        .id((id_prefix, idx))
+        .h(px(28.0))
+        .pl(px(10.0))
+        .pr(px(5.0))
+        .rounded_full()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.line)
+        .text_color(fg)
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .font_family(FONT_DISPLAY)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .when_some(on_filter, |el, cb| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover_chip))
+                .orbit_tooltip("Filter by tag")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| cb(cx))
+        })
+        .child(
+            div()
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded_full()
+                .bg(dot_color)
+                .flex_none(),
+        )
+        .child(format!("#{tag}"))
+        .child(
+            div()
+                .id((id_prefix, 10_000 + idx))
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_rm))
+                .orbit_tooltip("Remove tag")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    on_remove(cx);
+                })
+                .child(orbit_icon("close", 10.0, muted)),
+        )
+        .into_any_element()
+}
+
+/// Renders rich interactive Orbit Markdown blocks (headings, inline styled paragraphs, bullets,
+/// clickable circular `.todoBox` checkboxes, inline local/encrypted images with click-to-zoom,
+/// accent blockquotes, and syntax-highlighted fenced code blocks with a working Copy button).
+pub fn render_markdown_preview(
+    note_id: NoteId,
+    body: &str,
+    theme: &OrbitTheme,
+    compact: bool,
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> Div {
+    render_markdown_preview_inner(note_id, body, theme, compact, false, 0, store, cx)
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn render_markdown_preview_inner(
+    note_id: NoteId,
+    body: &str,
+    theme: &OrbitTheme,
+    compact: bool,
+    read_only: bool,
+    id_salt: usize,
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> Div {
+    let blocks = parse_markdown_blocks(body);
+    let prose_size = if compact { 14.5 } else { 16.0 };
+
+    if blocks.is_empty() {
+        if read_only {
+            return div().w_full();
+        }
+        return div()
+            .text_size(px(prose_size))
+            .text_color(theme.muted)
+            .font_family(FONT_DISPLAY)
+            .child("Empty note");
+    }
+
+    let mut container = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(if compact { 8.0 } else { 11.0 }))
+        .font_family(FONT_DISPLAY)
+        .text_color(theme.ink);
+
+    for (raw_idx, block) in blocks.into_iter().enumerate() {
+        let block_idx = id_salt.saturating_mul(10_000).saturating_add(raw_idx);
+        match block {
+            MdBlock::Blank => {
+                container = container.child(div().h(px(if compact { 15.0 } else { 14.0 })));
+            }
+            MdBlock::Heading { level, text } => {
+                let sz = match (level, compact) {
+                    (1, false) => 30.0,
+                    (1, true) | (2, false) => 24.0,
+                    (2, true) => 20.0,
+                    (_, false) => 18.0,
+                    (_, true) => 16.5,
+                };
+                container = container.child(
+                    div()
+                        .pt(px(if block_idx == 0 { 0.0 } else { 8.0 }))
+                        .text_size(px(sz))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.ink)
+                        .line_height(px(sz * 1.25))
+                        .child(render_inline_styled_text(
+                            parse_inline_spans(&text),
+                            theme.ink,
+                            theme,
+                        )),
+                );
+            }
+            MdBlock::Paragraph { spans } => {
+                container = container.child(render_inline_row(spans, prose_size, theme));
+            }
+            MdBlock::Bullet { spans } => {
+                container = container.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(10.0))
+                        .pl(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(prose_size))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.accent)
+                                .child("•"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(render_inline_row(spans, prose_size, theme)),
+                        ),
+                );
+            }
+            MdBlock::OrderedItem { number, spans } => {
+                container = container.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(8.0))
+                        .pl(px(4.0))
+                        .child(
+                            div()
+                                .min_w(px(20.0))
+                                .text_size(px(prose_size))
+                                .line_height(px(prose_size * 1.6))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.accent)
+                                .flex_none()
+                                .child(format!("{number}.")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(render_inline_row(spans, prose_size, theme)),
+                        ),
+                );
+            }
+            MdBlock::Checklist {
+                index,
+                checked,
+                text,
+            } => {
+                let store_click = store.clone();
+                let box_sz = if compact { 18.0 } else { 19.0 };
+                let accent = theme.accent;
+                let accent_clear = accent.opacity(0.0);
+                let muted = theme.muted;
+                let on_accent = theme.on_accent;
+                let hover_bg = theme.hover;
+                let press_bg = theme.select;
+
+                let checkbox = div()
+                    .mt(px(2.5))
+                    .w(px(box_sz))
+                    .h(px(box_sz))
+                    .border_2()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .with_spring(
+                        ("md-task-box", block_idx),
+                        SpringAnimation::new(SpringConfig::new(760.0, 40.0, 1.0)).to(checked),
+                        move |el, phase| {
+                            let p = phase.0.clamp(0.0, 1.0);
+                            // Subtle mid-flight squircle bounce while settling cleanly as a circle.
+                            let bounce = 4.0 * p * (1.0 - p);
+                            let radius = (box_sz * 0.5) - 3.0 * bounce;
+                            el.rounded(px(radius))
+                                .border_color(mix_hsla(muted, accent, p))
+                                .bg(mix_hsla(accent_clear, accent, p))
+                                .when(p > 0.02, |el| {
+                                    el.child(
+                                        div()
+                                            .opacity(p)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(orbit_icon("check", 11.0, on_accent)),
+                                    )
+                                })
+                        },
+                    );
+
+                container = container.child(
+                    div()
+                        .id(("md-task", block_idx))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(10.0))
+                        .when(!read_only, |el| {
+                            el.mx(px(-6.0))
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(12.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(move |s| s.bg(press_bg).rounded(px(8.0)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, _, cx| {
+                                    store_click.update(cx, |s, cx| {
+                                        s.toggle_checklist_item(note_id, index, cx);
+                                    });
+                                })
+                        })
+                        .when(read_only, |el| el.py(px(2.0)))
+                        .child(checkbox)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(checked, |el| el.line_through().text_color(theme.muted))
+                                .child(render_inline_row_colored(
+                                    parse_inline_spans(&text),
+                                    prose_size,
+                                    if checked { theme.muted } else { theme.ink },
+                                    theme,
+                                )),
+                        ),
+                );
+            }
+            MdBlock::Image { alt, path } => {
+                let loaded = store.read(cx).load_preview_image(&path);
+                let card = match loaded {
+                    Ok(image) => {
+                        let store_zoom = store.clone();
+                        let zoom_path = path.clone();
+                        let zoom_alt = alt.clone();
+                        let hover_border = theme.accent;
+                        div()
+                            .id(("md-image-wrap", block_idx))
+                            .w_full()
+                            .my(px(4.0))
+                            .flex()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .id(("md-image", block_idx))
+                                    .max_w_full()
+                                    .rounded(px(12.0))
+                                    .bg(theme.panel)
+                                    .border_1()
+                                    .border_color(theme.line)
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.border_color(hover_border))
+                                    .orbit_tooltip("Click to enlarge")
+                                    .on_click(move |_, _, cx| {
+                                        store_zoom.update(cx, |s, cx| {
+                                            s.open_dialog(
+                                                ActiveDialog::ImagePreview {
+                                                    path: zoom_path.clone(),
+                                                    alt: zoom_alt.clone(),
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        img(image)
+                                            .max_w_full()
+                                            .max_h(px(if compact { 215.0 } else { 255.0 }))
+                                            .object_fit(ObjectFit::Contain),
+                                    )
+                                    .when(!alt.trim().is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(6.0))
+                                                .border_t_1()
+                                                .border_color(theme.line)
+                                                .text_size(px(12.0))
+                                                .text_color(theme.muted)
+                                                .truncate()
+                                                .child(alt),
+                                        )
+                                    }),
+                            )
+                    }
+                    Err(reason) => div()
+                        .id(("md-image-missing", block_idx))
+                        .w_full()
+                        .my(px(4.0))
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(12.0))
+                        .bg(theme.panel)
+                        .border_1()
+                        .border_color(theme.line)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(orbit_icon("image", 18.0, theme.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.ink)
+                                        .truncate()
+                                        .child(if alt.trim().is_empty() { path } else { alt }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.muted)
+                                        .child(reason),
+                                ),
+                        ),
+                };
+                container = container.child(card);
+            }
+            MdBlock::Blockquote { text } => {
+                container = container.child(
+                    div()
+                        .my(px(4.0))
+                        .pl(px(18.0))
+                        .py(px(4.0))
+                        .border_l_3()
+                        .border_color(theme.accent)
+                        .text_size(px(if compact { 16.0 } else { 19.0 }))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .child(render_inline_styled_text(
+                            parse_inline_spans(&text),
+                            theme.accent,
+                            theme,
+                        )),
+                );
+            }
+            MdBlock::CodeBlock { lang, code } => {
+                let store_copy = store.clone();
+                let code_for_copy = code.clone();
+                let mut code_lines = div()
+                    .id(("code-scroll", block_idx))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .font_family(FONT_MONO)
+                    .text_size(px(13.0));
+
+                for line in code.lines() {
+                    let tokens = tokenize_code_line(line);
+                    if tokens.is_empty() {
+                        code_lines = code_lines.child(div().whitespace_nowrap().child(" "));
+                    } else {
+                        let mut full_line = String::with_capacity(line.len());
+                        let mut highlights = Vec::new();
+                        for (kind, text) in tokens {
+                            let start = full_line.len();
+                            full_line.push_str(&text);
+                            let end = full_line.len();
+                            if kind != CodeTokenKind::Plain && end > start {
+                                let color = match kind {
+                                    CodeTokenKind::Key => theme.code_key,
+                                    CodeTokenKind::Value => theme.code_value,
+                                    CodeTokenKind::Command => theme.code_command,
+                                    CodeTokenKind::Identifier => theme.code_identifier,
+                                    CodeTokenKind::Plain => theme.ink,
+                                };
+                                highlights.push((
+                                    start..end,
+                                    HighlightStyle {
+                                        color: Some(color),
+                                        ..HighlightStyle::default()
+                                    },
+                                ));
+                            }
+                        }
+                        code_lines = code_lines.child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_color(theme.ink)
+                                .child(StyledText::new(full_line).with_highlights(highlights)),
+                        );
+                    }
+                }
+
+                container = container.child(
+                    div()
+                        .w_full()
+                        .my(px(4.0))
+                        .rounded(px(10.0))
+                        .bg(theme.code_bg)
+                        .border_1()
+                        .border_color(theme.line)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h(px(33.0))
+                                .px(px(12.0))
+                                .border_b_1()
+                                .border_color(theme.line)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(12.0))
+                                        .text_color(theme.muted)
+                                        .child(lang),
+                                )
+                                .child(
+                                    div()
+                                        .id(("copy-code", block_idx))
+                                        .h(px(24.0))
+                                        .px(px(8.0))
+                                        .rounded_full()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .font_family(FONT_DISPLAY)
+                                        .text_color(theme.muted)
+                                        .hover({
+                                            let hover = theme.hover;
+                                            let ink = theme.ink;
+                                            move |s| s.bg(hover).text_color(ink)
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            store_copy.update(cx, |s, cx| {
+                                                s.copy_text(
+                                                    code_for_copy.clone(),
+                                                    "code block",
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                        .child(orbit_icon("copy", 13.0, theme.muted))
+                                        .child("Copy"),
+                                ),
+                        )
+                        .child(code_lines),
+                );
+            }
+        }
+    }
+
+    container
+}
+
+/// Renders the Supercharged Preview inline conflict resolver: the full note once with flat Orbit
+/// tonal device blocks only at conflicting regions and right-aligned rounded-square selection
+/// checkboxes with Material 3 Expressive spring morphs (clearly distinct from note checklists).
+#[allow(clippy::too_many_lines)]
+pub fn render_inline_conflict_preview(
+    note_id: NoteId,
+    conflict: &InlineConflictState,
+    theme: &OrbitTheme,
+    dark: bool,
+    compact: bool,
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> Div {
+    let mut col = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(if compact { 10.0 } else { 12.0 }))
+        .font_family(FONT_DISPLAY)
+        .text_color(theme.ink);
+
+    let mut salt = 1usize;
+    for segment in &conflict.view.segments {
+        match segment {
+            InlineConflictSegment::Unchanged { markdown } => {
+                if !markdown.trim().is_empty() {
+                    col = col.child(render_markdown_preview_inner(
+                        note_id, markdown, theme, compact, true, salt, store, cx,
+                    ));
+                    salt = salt.saturating_add(1);
+                }
+            }
+            InlineConflictSegment::Conflict {
+                group_index,
+                variants,
+            } => {
+                let g_idx = *group_index as usize;
+                let mut stack = div().w_full().flex().flex_col().gap(px(6.0));
+                for (v_idx, variant) in variants.iter().enumerate() {
+                    let selected = conflict
+                        .selections
+                        .get(g_idx)
+                        .and_then(|g| g.get(v_idx).copied())
+                        .unwrap_or(variant.default_selected);
+                    let colors = OrbitTheme::conflict_device_colors(variant.device_index, dark);
+                    let hover_bg = if selected {
+                        Hsla {
+                            l: if dark {
+                                (colors.bg_selected.l + 0.04).min(1.0)
+                            } else {
+                                (colors.bg_selected.l - 0.035).max(0.0)
+                            },
+                            a: if dark {
+                                (colors.bg_selected.a + 0.08).min(1.0)
+                            } else {
+                                colors.bg_selected.a
+                            },
+                            ..colors.bg_selected
+                        }
+                    } else {
+                        colors.bg_selected
+                    };
+                    let store_toggle = store.clone();
+                    let variant_md = variant.lines.join("\n");
+                    let card_salt = salt;
+                    salt = salt.saturating_add(1);
+                    let card_id = g_idx.saturating_mul(100).saturating_add(v_idx);
+                    let check_sz = if compact { 18.0 } else { 19.0 };
+                    let fg = colors.fg;
+                    let fg_clear = fg.opacity(0.0);
+                    let fg_idle = fg.opacity(0.72);
+                    let surface = theme.surface;
+
+                    let selection_box = div()
+                        .w(px(check_sz))
+                        .h(px(check_sz))
+                        .border_2()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_none()
+                        .with_spring(
+                            ("conflict-check", card_id),
+                            SpringAnimation::new(SpringConfig::new(760.0, 38.0, 1.0)).to(selected),
+                            move |el, phase| {
+                                let p = phase.0.clamp(0.0, 1.0);
+                                el.rounded(px(5.0 + 1.5 * p))
+                                    .border_color(mix_hsla(fg_idle, fg, p))
+                                    .bg(mix_hsla(fg_clear, fg, p))
+                                    .when(p > 0.02, |el| {
+                                        el.child(
+                                            div()
+                                                .opacity(p)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(orbit_icon("check", 11.5, surface)),
+                                        )
+                                    })
+                            },
+                        );
+
+                    stack = stack.child(
+                        div()
+                            .id(("conflict-variant", card_id))
+                            .w_full()
+                            .px(px(if compact { 12.0 } else { 14.0 }))
+                            .py(px(if compact { 10.0 } else { 11.0 }))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg).opacity(0.96))
+                            .active(|s| s.rounded(px(9.0)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                store_toggle.update(cx, |s, cx| {
+                                    s.toggle_inline_conflict_variant(g_idx, v_idx, cx);
+                                });
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(colors.fg)
+                                            .child(variant.device_label.clone()),
+                                    )
+                                    .child(selection_box),
+                            )
+                            .child(div().w_full().child(render_markdown_preview_inner(
+                                note_id,
+                                &variant_md,
+                                theme,
+                                compact,
+                                true,
+                                card_salt,
+                                store,
+                                cx,
+                            )))
+                            .with_spring(
+                                ("conflict-card", card_id),
+                                SpringAnimation::new(SpringConfig::new(680.0, 42.0, 1.0))
+                                    .to(selected),
+                                move |el, phase| {
+                                    let p = phase.0.clamp(0.0, 1.0);
+                                    el.rounded(px(12.0 + 8.0 * p))
+                                        .bg(mix_hsla(colors.bg, colors.bg_selected, p))
+                                        .opacity(0.66 + 0.34 * p)
+                                },
+                            ),
+                    );
+                }
+                col = col.child(stack);
+            }
+        }
+    }
+
+    col
+}
+
+/// Option B: Standard Material 3 Expressive button group (zero outer tray, zero outline borders)
+/// docked cleanly at the bottom during inline conflict resolution.
+pub fn render_resolve_conflict_bar(
+    store: &Entity<AppStore>,
+    theme: &OrbitTheme,
+    compact: bool,
+) -> AnyElement {
+    let store_cancel = store.clone();
+    let store_save = store.clone();
+    let cancel_hover = theme.select;
+    let save_hover = theme.accent_hover;
+    let height = if compact { 38.0 } else { 40.0 };
+
+    let cancel_btn = div()
+        .id(if compact {
+            "compact-conflict-cancel"
+        } else {
+            "studio-conflict-cancel"
+        })
+        .h(px(height))
+        .px(px(18.0))
+        .rounded_full()
+        .bg(theme.soft)
+        .text_color(theme.ink)
+        .when(compact, Styled::shadow_sm)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |s| s.bg(cancel_hover))
+        .active(|s| s.rounded(px(12.0)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| store_cancel.update(cx, AppStore::cancel_resolve_conflict))
+        .child("Cancel");
+
+    let save_btn = div()
+        .id(if compact {
+            "compact-conflict-save"
+        } else {
+            "studio-conflict-save"
+        })
+        .h(px(height))
+        .px(px(22.0))
+        .rounded_full()
+        .bg(theme.accent)
+        .text_color(theme.on_accent)
+        .when(compact, Styled::shadow_sm)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(move |s| s.bg(save_hover))
+        .active(|s| s.rounded(px(12.0)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| store_save.update(cx, AppStore::save_resolve_conflict))
+        .child("Save");
+
+    let group = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .flex_none()
+        .child(cancel_btn)
+        .child(save_btn);
+
+    if compact {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(14.0))
+            .flex()
+            .justify_center()
+            .child(group)
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .pt(px(10.0))
+            .pb(px(12.0))
+            .flex()
+            .justify_center()
+            .flex_none()
+            .child(group)
+            .into_any_element()
+    }
+}
+
+fn render_inline_row(spans: Vec<InlineSpan>, font_size: f32, theme: &OrbitTheme) -> Div {
+    render_inline_row_colored(spans, font_size, theme.ink, theme)
+}
+
+fn render_inline_row_colored(
+    spans: Vec<InlineSpan>,
+    font_size: f32,
+    text_color: Hsla,
+    theme: &OrbitTheme,
+) -> Div {
+    div()
+        .w_full()
+        .text_size(px(font_size))
+        .line_height(px(font_size * 1.6))
+        .text_color(text_color)
+        .child(render_inline_styled_text(spans, text_color, theme))
+}
+
+/// Builds a single flowing GPUI `StyledText` with highlight runs for bold, italic,
+/// strikethrough, and inline code so wrapped prose never breaks onto jagged lines.
+fn render_inline_styled_text(
+    spans: Vec<InlineSpan>,
+    base_color: Hsla,
+    theme: &OrbitTheme,
+) -> StyledText {
+    let mut full = String::new();
+    let mut highlights = Vec::new();
+    for span in spans {
+        match span {
+            InlineSpan::Plain(t) => full.push_str(&t),
+            InlineSpan::Bold(t) => {
+                let start = full.len();
+                full.push_str(&t);
+                let end = full.len();
+                if end > start {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            font_weight: Some(FontWeight::BOLD),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+            InlineSpan::Italic(t) => {
+                let start = full.len();
+                full.push_str(&t);
+                let end = full.len();
+                if end > start {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            font_style: Some(FontStyle::Italic),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+            InlineSpan::Strike(t) => {
+                let start = full.len();
+                full.push_str(&t);
+                let end = full.len();
+                if end > start {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(theme.muted),
+                            strikethrough: Some(StrikethroughStyle {
+                                thickness: px(1.0),
+                                color: Some(theme.muted),
+                            }),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+            InlineSpan::Code(t) => {
+                let start = full.len();
+                full.push(' ');
+                full.push_str(&t);
+                full.push(' ');
+                let end = full.len();
+                highlights.push((
+                    start..end,
+                    HighlightStyle {
+                        color: Some(if base_color == theme.muted {
+                            theme.muted
+                        } else {
+                            theme.accent
+                        }),
+                        background_color: Some(theme.select),
+                        ..HighlightStyle::default()
+                    },
+                ));
+            }
+        }
+    }
+    StyledText::new(full).with_highlights(highlights)
+}
+
+/// Renders a crisp black-on-white QR code matrix with integer pixel cells (zero subpixel seams).
+pub fn render_qr_matrix(matrix: &QrMatrix, target_px: f32) -> AnyElement {
+    let width = matrix.width.max(1);
+    let width_f32 = f32::from(u16::try_from(width).unwrap_or(u16::MAX));
+    let cell = (target_px / width_f32).floor().max(2.0);
+    let dark_color: Hsla = gpui::rgb(0x0011_1322).into();
+    let white: Hsla = gpui::rgb(0x00ff_ffff).into();
+
+    let mut grid = div()
+        .p(px(14.0))
+        .rounded(px(22.0))
+        .bg(white)
+        .shadow_sm()
+        .flex()
+        .flex_col()
+        .flex_none();
+
+    for y in 0..width {
+        let mut row = div().flex().flex_row();
+        for x in 0..width {
+            let is_dark = matrix.modules.get(y * width + x).copied().unwrap_or(false);
+            row = row.child(div().w(px(cell)).h(px(cell)).bg(if is_dark {
+                dark_color
+            } else {
+                white
+            }));
+        }
+        grid = grid.child(row);
+    }
+    grid.into_any_element()
+}
+
+/// Renders the transient Orbit toast notification centered along the bottom edge.
+pub fn render_toast(
+    store: &Entity<AppStore>,
+    theme: &OrbitTheme,
+    compact: bool,
+    cx: &App,
+) -> Option<AnyElement> {
+    let state = store.read(cx);
+    let toast = state.toast.as_ref()?.clone();
+    let bottom = if compact && state.nav == NavDestination::Notes {
+        72.0
+    } else {
+        16.0
+    };
+    let surface_hover = theme.surface.opacity(0.28);
+    let action_btn = toast.action.map(|action| match action {
+        ToastAction::OpenFolder { label, path } => {
+            let store_open = store.clone();
+            div()
+                .id("toast-open-folder-btn")
+                .h(px(24.0))
+                .px(px(9.0))
+                .rounded_full()
+                .bg(theme.surface.opacity(0.16))
+                .hover(move |s| s.bg(surface_hover))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .flex_none()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.surface)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    let target = path.clone();
+                    store_open.update(cx, |s, cx| s.open_exported_folder(&target, cx));
+                })
+                .child(orbit_icon("folder", 12.0, theme.surface))
+                .child(label)
+        }
+    });
+
+    Some(
+        div()
+            .absolute()
+            .bottom(px(bottom))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(if compact { 352.0 } else { 480.0 }))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(14.0))
+                    .bg(theme.ink)
+                    .text_color(theme.surface)
+                    .shadow_md()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_family(FONT_DISPLAY)
+                    .child(div().min_w_0().truncate().child(toast.message))
+                    .when_some(action_btn, ParentElement::child),
+            )
+            .with_animation("toast-enter", motion::entrance(210), move |el, t| {
+                el.opacity(t).bottom(px(bottom - 10.0 * (1.0 - t)))
+            })
+            .into_any_element(),
+    )
+}
+
+/// Renders invisible 8-direction client-side resize handles around the outer 6px window border
+/// so frameless `WindowDecorations::Client` windows resize smoothly on Wayland, X11, and Windows.
+#[allow(clippy::too_many_lines)]
+pub fn render_resize_handles() -> Vec<AnyElement> {
+    const EDGE: f32 = 6.0;
+    const CORNER: f32 = 12.0;
+
+    vec![
+        // Top edge
+        div()
+            .id("resize-n")
+            .absolute()
+            .top_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(EDGE))
+            .cursor(CursorStyle::ResizeUpDown)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::Top);
+            })
+            .into_any_element(),
+        // Bottom edge
+        div()
+            .id("resize-s")
+            .absolute()
+            .bottom_0()
+            .left(px(CORNER))
+            .right(px(CORNER))
+            .h(px(EDGE))
+            .cursor(CursorStyle::ResizeUpDown)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::Bottom);
+            })
+            .into_any_element(),
+        // Left edge
+        div()
+            .id("resize-w")
+            .absolute()
+            .left_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(EDGE))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::Left);
+            })
+            .into_any_element(),
+        // Right edge
+        div()
+            .id("resize-e")
+            .absolute()
+            .right_0()
+            .top(px(CORNER))
+            .bottom(px(CORNER))
+            .w(px(EDGE))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::Right);
+            })
+            .into_any_element(),
+        // Top-left corner
+        div()
+            .id("resize-nw")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(CORNER))
+            .h(px(CORNER))
+            .cursor(CursorStyle::ResizeUpLeftDownRight)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::TopLeft);
+            })
+            .into_any_element(),
+        // Top-right corner
+        div()
+            .id("resize-ne")
+            .absolute()
+            .top_0()
+            .right_0()
+            .w(px(CORNER))
+            .h(px(CORNER))
+            .cursor(CursorStyle::ResizeUpRightDownLeft)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::TopRight);
+            })
+            .into_any_element(),
+        // Bottom-left corner
+        div()
+            .id("resize-sw")
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .w(px(CORNER))
+            .h(px(CORNER))
+            .cursor(CursorStyle::ResizeUpRightDownLeft)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::BottomLeft);
+            })
+            .into_any_element(),
+        // Bottom-right corner
+        div()
+            .id("resize-se")
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .w(px(CORNER))
+            .h(px(CORNER))
+            .cursor(CursorStyle::ResizeUpLeftDownRight)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(ResizeEdge::BottomRight);
+            })
+            .into_any_element(),
+    ]
+}

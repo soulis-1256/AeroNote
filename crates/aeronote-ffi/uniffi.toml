@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "app.aeronote.ffi"
+cdylib_name = "aeronote_ffi"
+android_cleaner = true

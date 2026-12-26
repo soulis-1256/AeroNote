@@ -1,0 +1,3 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/orbit">
+    <target android:name="petals" android:animation="@animator/bloom" />
+</animated-vector>

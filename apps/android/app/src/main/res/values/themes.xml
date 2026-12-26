@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.AeroNote" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/paper</item>
+    </style>
+    <style name="Theme.AeroNote.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/paper</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/orbit_launch</item>
+        <item name="postSplashScreenTheme">@style/Theme.AeroNote</item>
+    </style>
+</resources>

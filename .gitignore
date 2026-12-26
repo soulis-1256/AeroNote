@@ -1,0 +1,33 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Android / Gradle
+apps/android/.gradle/
+apps/android/.idea/
+apps/android/local.properties
+apps/android/**/build/
+apps/android/app/src/main/jniLibs/
+apps/android/app/src/main/java/uniffi/
+apps/android/app/src/main/java/app/aeronote/ffi/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Local dev / OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+.env
+.env.local
+
+# Vault test fixtures / scratch DBs
+.aeronote/
+*.db
+*.db-shm
+*.db-wal

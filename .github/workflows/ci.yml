@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-Dwarnings"
+
+jobs:
+  rust-check-linux:
+    name: Rust Check, Clippy & Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lld \
+            pkg-config \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libudev-dev \
+            libdbus-1-dev \
+            libssl-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Workspace check
+        run: cargo check --workspace --all-targets --locked
+      - name: Clippy pedantic
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Workspace tests
+        run: cargo test --workspace --locked
+
+  rust-check-windows:
+    name: Rust Check, Clippy & Core Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exclude Rust directories from Windows Defender
+        shell: pwsh
+        run: |
+          foreach ($dir in @("$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$PWD\target")) {
+            try { Add-MpPreference -ExclusionPath $dir } catch { Write-Host "Defender exclusion skipped for ${dir}: $_" }
+          }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Configure Windows linker
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (-not (Get-Command lld-link -ErrorAction SilentlyContinue)) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+      - name: Workspace check (Windows)
+        run: cargo check --workspace --all-targets --locked
+      - name: Clippy pedantic (Windows)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Core workspace tests (Windows)
+        run: cargo test --workspace --exclude aeronote-desktop --locked
+
+  android-check:
+    name: Android Kotlin Compile & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install host linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-bindgen
+      - name: Generate UniFFI Kotlin bindings from host FFI library
+        run: |
+          cargo build --locked -p aeronote-ffi
+          cargo run --locked -p aeronote-ffi --features bindgen-cli --bin uniffi-bindgen -- \
+            generate --library target/debug/libaeronote_ffi.so \
+            --language kotlin \
+            --no-format \
+            --out-dir apps/android/app/src/main/java
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Ensure Android SDK platform & build-tools
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK}/cmdline-tools/latest/bin/sdkmanager"
+          MISSING=()
+          compgen -G "${SDK}/platforms/android-37*" >/dev/null || MISSING+=("platforms;android-37")
+          compgen -G "${SDK}/build-tools/37.*" >/dev/null || MISSING+=("build-tools;37.0.0")
+          if [[ ${#MISSING[@]} -gt 0 ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "${MISSING[@]}"
+          fi
+      - name: Compile Kotlin and run JVM unit tests
+        run: |
+          cd apps/android
+          ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon \
+            -Dorg.gradle.vfs.watch=false
