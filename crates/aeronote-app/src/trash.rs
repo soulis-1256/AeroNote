@@ -126,24 +126,33 @@ impl AeroNoteEngine {
 
     pub fn clean_trash(&self) -> DomainResult<()> {
         let days = self.settings()?.trash_days;
-        if days == 0 {
-            return Ok(());
-        }
-        let cutoff = Utc::now() - chrono::TimeDelta::days(i64::from(days.min(36500)));
-        for entry in fs::read_dir(self.trash_dir()).map_err(io)? {
-            let key = entry
-                .map_err(io)?
-                .file_name()
-                .to_string_lossy()
-                .into_owned();
-            if details(&key).is_some_and(|(date, _)| date < cutoff)
-                && let Ok(path) = self.trash_path(&key)
-            {
-                fs::remove_file(path).map_err(io)?;
+        if days > 0 {
+            let cutoff = Utc::now() - chrono::TimeDelta::days(i64::from(days.min(36500)));
+            for entry in fs::read_dir(self.trash_dir()).map_err(io)? {
+                let key = entry
+                    .map_err(io)?
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned();
+                if details(&key).is_some_and(|(date, _)| date < cutoff)
+                    && let Ok(path) = self.trash_path(&key)
+                {
+                    fs::remove_file(path).map_err(io)?;
+                }
             }
         }
-        self.clean_orphan_attachments(cutoff)?;
+        let _ = self.clean_attachments()?;
         Ok(())
+    }
+
+    /// Garbage-collects unreferenced attachment files according to `attachment_cleanup_days`.
+    pub fn clean_attachments(&self) -> DomainResult<usize> {
+        let days = self.settings()?.attachment_cleanup_days;
+        if days == 0 {
+            return Ok(0);
+        }
+        let cutoff = Utc::now() - chrono::TimeDelta::days(i64::from(days.min(36500)));
+        self.clean_orphan_attachments(cutoff)
     }
 
     /// Garbage-collects unreferenced attachment files older than `cutoff` (matching trash

@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/soulis-1256/AeroNote"
@@ -91,6 +91,7 @@ uniffi = { version = "0.33", features = ["tokio"] }
 # Phase 4: Desktop GPUI dependencies (unified on gpui-pre 0.3.16 across gpui-component & gpui-tray)
 gpui = { package = "gpui-pre", version = "0.3.16" }
 gpui-platform = { package = "gpui-pre-platform", version = "0.3.16" }
+gpui-base = { version = "0.13.0", default-features = false, features = ["gpui-pre"] }
 gpui-component = { version = "0.13.0", default-features = false, features = ["gpui-pre"] }
 gpui-tray = { version = "0.3.0", default-features = false, features = ["gpui-kit"] }
 clap = { version = "4", features = ["derive"] }

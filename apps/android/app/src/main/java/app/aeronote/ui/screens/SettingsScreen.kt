@@ -1,6 +1,10 @@
 package app.aeronote.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -192,6 +196,7 @@ fun SettingsScreen(
     onToggleAutoSync: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val autoLockMins = state.settings?.autoLockMinutes?.toInt() ?: 5
     val autoSync = state.settings?.autoSyncWifi ?: true
@@ -384,10 +389,10 @@ fun SettingsScreen(
                     },
                 )
                 ExpressiveSegmentRow(
-                    position = SegmentPosition.Bottom,
+                    position = if (autoSync) SegmentPosition.Middle else SegmentPosition.Bottom,
                     icon = Icons.Outlined.Sync,
                     title = "Auto-sync on local network",
-                    subtitle = "Sync automatically with paired devices on the same network.",
+                    subtitle = "Syncs live while open and periodically on Wi-Fi in the background.",
                     trailing = {
                         Switch(
                             checked = autoSync,
@@ -395,6 +400,35 @@ fun SettingsScreen(
                         )
                     },
                 )
+                if (autoSync) {
+                    ExpressiveSegmentRow(
+                        position = SegmentPosition.Bottom,
+                        icon = Icons.Outlined.Schedule,
+                        title = "Background sync reliability",
+                        subtitle = if (state.batteryUnrestricted) {
+                            "Battery is Unrestricted — Android allows periodic Wi-Fi sync while idle."
+                        } else {
+                            "Best-effort while idle (Android Doze can delay sync). Tap to set Battery to Unrestricted."
+                        },
+                        onlineDot = state.batteryUnrestricted,
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                )
+                                context.startActivity(intent)
+                            }
+                        },
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open app battery settings",
+                                tint = colors.onSurfaceVariant,
+                            )
+                        },
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))

@@ -635,6 +635,7 @@ pub struct FfiTrashItem {
 pub struct FfiSettings {
     pub preview_on_open: bool,
     pub trash_days: u32,
+    pub attachment_cleanup_days: u32,
     pub remote_addresses: std::collections::HashMap<String, String>,
     pub dark_mode: bool,
     pub auto_lock_minutes: u32,
@@ -1271,6 +1272,44 @@ impl AeroNoteBridge {
         Ok(reports)
     }
 
+    /// Background-worker sync pass: uses a longer direct-IP wake timeout and treats
+    /// offline/unreachable peers as a normal non-error outcome so `WorkManager` never
+    /// enters battery-draining retry storms while the desktop is off.
+    pub async fn sync_all_paired_peers_background(&self) -> Result<Vec<FfiSyncReport>, FfiError> {
+        if !self.is_lan_sync_running() {
+            self.start_background_listener().await?;
+        }
+        let peers = self.engine.paired_peers()?;
+        let mut reports = Vec::with_capacity(peers.len());
+        let mut hard_err = None;
+        for peer in peers {
+            match self
+                .engine
+                .sync_with_peer_with_probe_timeout(
+                    &peer.id,
+                    None,
+                    std::time::Duration::from_millis(3_500),
+                )
+                .await
+            {
+                Ok(report) => reports.push(report.into()),
+                Err(DomainError::PeerUnreachable(msg)) => {
+                    tracing::debug!("background sync peer {} unreachable: {msg}", peer.name);
+                }
+                Err(err) => {
+                    tracing::debug!("background sync peer {} error: {err}", peer.name);
+                    hard_err = Some(err);
+                }
+            }
+        }
+        if reports.is_empty()
+            && let Some(err) = hard_err
+        {
+            return Err(err.into());
+        }
+        Ok(reports)
+    }
+
     /// Revokes trust for a paired peer so future sync requests from it are rejected.
     pub fn unpair_peer(&self, peer_id: String) -> Result<bool, FfiError> {
         let id = PeerId::new(peer_id.trim().to_owned())?;
@@ -1343,6 +1382,12 @@ impl AeroNoteBridge {
     pub fn set_trash_days(&self, value: u32) -> Result<FfiSettings, FfiError> {
         self.engine.update_settings(|s| s.trash_days = value)?;
         self.engine.clean_trash()?;
+        self.get_settings()
+    }
+    pub fn set_attachment_cleanup_days(&self, value: u32) -> Result<FfiSettings, FfiError> {
+        self.engine
+            .update_settings(|s| s.attachment_cleanup_days = value)?;
+        let _ = self.engine.clean_attachments()?;
         self.get_settings()
     }
     pub fn set_remote_address(&self, id: String, address: String) -> Result<FfiSettings, FfiError> {
@@ -1478,6 +1523,7 @@ fn to_ffi_settings(settings: &AppSettings, device_name: String, vault_path: Stri
     FfiSettings {
         preview_on_open: settings.preview_on_open,
         trash_days: settings.trash_days,
+        attachment_cleanup_days: settings.attachment_cleanup_days,
         remote_addresses: settings.remote_addresses.clone().into_iter().collect(),
         dark_mode: settings.theme_mode == ThemeMode::Dark,
         auto_lock_minutes: settings.auto_lock_minutes,

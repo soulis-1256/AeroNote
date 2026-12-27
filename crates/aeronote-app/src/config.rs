@@ -6,14 +6,14 @@ use aeronote_storage::{atomic_write_bytes, atomic_write_secret_bytes};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Visual appearance mode mapped to Orbit light & dark palettes.
+/// Visual appearance mode mapped to `AeroNote` light & dark palettes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
-    /// Orbit light theme (`#fdfdff` surface).
+    /// Default light theme (`#faf9f6` warm paper surface).
     #[default]
     Light,
-    /// Orbit dark theme (`#181a2b` surface).
+    /// Default dark theme (`#141518` charcoal surface).
     Dark,
 }
 
@@ -213,6 +213,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub smooth_typing: bool,
     pub trash_days: u32,
+    /// Automatically delete unreferenced attachment files after this many days (`0` = never).
+    pub attachment_cleanup_days: u32,
     pub window_mode: WindowPreference,
     pub last_expanded: bool,
     pub matugen: bool,
@@ -252,6 +254,7 @@ impl Default for AppSettings {
             preview_on_open_full: None,
             smooth_typing: true,
             trash_days: 30,
+            attachment_cleanup_days: 30,
             window_mode: WindowPreference::Compact,
             last_expanded: false,
             matugen: false,

@@ -61,6 +61,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -391,11 +392,13 @@ fun NoteEditorScreen(
                 ) {
                     // Title (Space Grotesk 28sp bold)
                     if (state.editorMode != EditorMode.Edit) {
-                        Text(
-                            text = titleText.trim().ifEmpty { "Untitled" },
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = colors.onSurface,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = titleText.trim().ifEmpty { "Untitled" },
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = colors.onSurface,
+                            )
+                        }
                     } else {
                         Box(modifier = Modifier.fillMaxWidth()) {
                             if (titleText.isEmpty()) {
@@ -725,9 +728,9 @@ private fun conflictDeviceColors(deviceIndex: UInt, isDark: Boolean): DeviceConf
             DeviceConflictColors(Color(0xFFE7F6EF), Color(0xFFD2EEE1), Color(0xFF146951))
         }
         else -> if (isDark) {
-            DeviceConflictColors(Color(0xFF2C233F), Color(0xFF3D3058), Color(0xFFD9C4FF))
+            DeviceConflictColors(Color(0xFF3A221C), Color(0xFF522D24), Color(0xFFFF9678))
         } else {
-            DeviceConflictColors(Color(0xFFF2ECFC), Color(0xFFE4D9F9), Color(0xFF6340A1))
+            DeviceConflictColors(Color(0xFFFFEFE9), Color(0xFFFFDDD3), Color(0xFFB0381C))
         }
     }
 

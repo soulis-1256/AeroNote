@@ -213,6 +213,7 @@ fun NotesHomeScreen(
                             inVault = inVault,
                             vaultUnlocked = state.vaultStatus.unlocked,
                             remainingSecs = state.vaultStatus.remainingSecs?.toLong(),
+                            dynamicColor = state.androidPrefs.dynamicColor,
                             archived = state.tab == NoteTab.Archive,
                             syncState = state.syncState,
                             onHomeClick = onExitVault,
@@ -324,6 +325,7 @@ fun NotesHomeScreen(
                                         GroupSectionHeader(
                                             icon = Icons.Outlined.PushPin,
                                             label = "Pinned",
+                                            tint = if (state.androidPrefs.dynamicColor) colors.primary else orbit.warn,
                                         )
                                     }
                                     items(pinned, key = { it.id }) { note ->
@@ -389,6 +391,7 @@ private fun HomeTopBar(
     inVault: Boolean,
     vaultUnlocked: Boolean,
     remainingSecs: Long?,
+    dynamicColor: Boolean,
     archived: Boolean,
     syncState: FfiSyncState,
     onHomeClick: () -> Unit,
@@ -431,7 +434,12 @@ private fun HomeTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (!vaultUnlocked) OrbitMark(size = 29.dp, color = colors.primary)
+            if (!vaultUnlocked) {
+                OrbitMark(
+                    size = 29.dp,
+                    tint = if (dynamicColor) colors.primary else null,
+                )
+            }
             Text(
                 text = "AeroNote",
                 style = if (vaultUnlocked) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.displaySmall,
@@ -442,10 +450,11 @@ private fun HomeTopBar(
         }
 
         // Lock button smoothly expands into `[ 🔒 4:59 ]` pill when unlocked!
+        // Uses Coral (tertiary) on default theme for distinct 3-color Private Vault identity.
         val lockBg by animateColorAsState(
             targetValue = when {
-                inVault -> colors.primary
-                vaultUnlocked -> colors.primaryContainer
+                inVault -> colors.tertiary
+                vaultUnlocked -> colors.tertiaryContainer
                 else -> idleIconBg
             },
             animationSpec = tween(220),
@@ -453,8 +462,8 @@ private fun HomeTopBar(
         )
         val lockFg by animateColorAsState(
             targetValue = when {
-                inVault -> colors.onPrimary
-                vaultUnlocked -> colors.primary
+                inVault -> colors.onTertiary
+                vaultUnlocked -> colors.onTertiaryContainer
                 else -> colors.onSurface
             },
             animationSpec = tween(220),
@@ -813,9 +822,9 @@ private fun ExpressiveFilterChip(
 private fun GroupSectionHeader(
     icon: ImageVector,
     label: String,
+    tint: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -826,14 +835,14 @@ private fun GroupSectionHeader(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = colors.primary,
+            tint = tint,
             modifier = Modifier.size(17.dp),
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
-            color = colors.primary,
+            color = tint,
         )
     }
 }

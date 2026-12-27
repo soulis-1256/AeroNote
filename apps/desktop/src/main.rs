@@ -417,7 +417,7 @@ mod tests {
         assert_ne!(light.surface, dark.surface);
         assert_ne!(light.tile(0), light.tile(1));
         assert_ne!(dark.tile(2), dark.tile(3));
-        assert_eq!(light.tag_fg("linux"), light.tag_violet);
+        assert_eq!(light.tag_fg("linux"), light.tag_teal);
         assert_eq!(dark.tag_fg("travel"), dark.tag_blue);
 
         assert!(rasterize_aeronote_tray_icon().is_ok());
@@ -1864,6 +1864,207 @@ mod tests {
         view.simulate_keystrokes("escape");
         tick(&mut view);
         assert!(view.debug_bounds("middle-scroll-anchor").is_none());
+
+        engine.shutdown();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn ctrl_s_shows_autosave_toast_and_preview_supports_text_selection(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+        use gpui_component::Root;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        let note = engine
+            .create_note(CreateNoteRequest {
+                title: "Selectable Preview Note".to_owned(),
+                content: "Alpha preview paragraph for selection.\n\n- [ ] Checklist task item\n"
+                    .to_owned(),
+                tags: vec![],
+                pinned: false,
+                done: false,
+                private: false,
+            })
+            .expect("create note");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.select_note(note.id(), false, cx);
+            s.set_editor_mode(EditorViewMode::Preview, cx);
+        });
+        let handle = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
+            let v = cx.new(|cx| StudioView::new(store.clone(), window, cx));
+            Root::new(v, window, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.run_until_parked();
+
+        // 1. Ctrl+S triggers the exact autosave reassurance toast.
+        view.simulate_keystrokes("ctrl-s");
+        view.run_until_parked();
+        let toast = store.read_with(&view, |s, _| s.toast.as_ref().map(|t| t.message.clone()));
+        assert_eq!(
+            toast.as_deref(),
+            Some("AeroNote autosaves - no need to save manually")
+        );
+
+        // 2. Dragging across the preview title & body selects text cleanly via TextSelection.
+        let title_bounds = view
+            .debug_bounds("studio-title-header")
+            .expect("preview title bounds");
+        let start = point(title_bounds.left() + px(4.0), title_bounds.top() + px(18.0));
+        let end = point(
+            title_bounds.left() + px(260.0),
+            title_bounds.bottom() + px(45.0),
+        );
+        let mods = Modifiers::default();
+        view.simulate_mouse_down(start, MouseButton::Left, mods);
+        view.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+        view.simulate_mouse_up(end, MouseButton::Left, mods);
+        view.run_until_parked();
+
+        let selected = view.update(gpui_base::TextSelection::selected_text);
+        assert!(
+            selected.contains("Selectable") || selected.contains("Alpha"),
+            "expected preview drag to select rendered text, got: {selected:?}"
+        );
+
+        // 3. Right-clicking in Preview mode opens our Expressive PreviewContextMenu with selection.
+        view.simulate_mouse_down(start, MouseButton::Left, mods);
+        view.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+        view.simulate_mouse_up(end, MouseButton::Left, mods);
+        view.run_until_parked();
+        view.simulate_mouse_down(end, MouseButton::Right, mods);
+        view.simulate_mouse_up(end, MouseButton::Right, mods);
+        view.run_until_parked();
+        let preview_menu_open = store.read_with(&view, |s, _| {
+            matches!(
+                &s.dialog,
+                Some(crate::store::ActiveDialog::PreviewContextMenu { selected_text, .. })
+                    if !selected_text.is_empty()
+            )
+        });
+        assert!(
+            preview_menu_open,
+            "right-clicking preview should open Expressive PreviewContextMenu with selection"
+        );
+        store.update(&mut view, AppStore::close_dialog);
+        view.run_until_parked();
+
+        // 4. Escape clears active text selection without leaving preview mode.
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        let after_esc = view.update(gpui_base::TextSelection::has_selection);
+        assert!(!after_esc, "Escape should clear preview text selection");
+        assert_eq!(
+            store.read_with(&view, |s, _| s.editor_mode),
+            EditorViewMode::Preview
+        );
+
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn ctrl_and_shift_click_select_notes_like_a_file_manager(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        for title in ["First", "Second", "Third", "Fourth"] {
+            engine
+                .create_note(CreateNoteRequest {
+                    title: title.to_owned(),
+                    content: "body".to_owned(),
+                    tags: vec![],
+                    pinned: false,
+                    done: false,
+                    private: false,
+                })
+                .expect("create note");
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        let ordered: Vec<_> = store.read_with(cx, |s, _| s.notes.iter().map(|n| n.id).collect());
+        assert_eq!(ordered.len(), 4);
+
+        // Ctrl+Click selects a single note into multi-select mode.
+        store.update(cx, |s, cx| {
+            s.handle_note_card_click(ordered[0], true, false, false, cx);
+        });
+        store.read_with(cx, |s, _| {
+            assert!(s.multi_mode);
+            assert_eq!(s.bulk_selected.len(), 1);
+            assert!(s.bulk_selected.contains(&ordered[0]));
+        });
+
+        // Shift+Click selects the contiguous visual range [0..=2].
+        store.update(cx, |s, cx| {
+            s.handle_note_card_click(ordered[2], false, true, false, cx);
+        });
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.bulk_selected.len(), 3);
+            assert!(s.bulk_selected.contains(&ordered[0]));
+            assert!(s.bulk_selected.contains(&ordered[1]));
+            assert!(s.bulk_selected.contains(&ordered[2]));
+            assert!(!s.bulk_selected.contains(&ordered[3]));
+        });
+
+        // Ctrl+Click toggles individual items; unchecking all exits multi_mode cleanly.
+        store.update(cx, |s, cx| {
+            s.handle_note_card_click(ordered[0], true, false, false, cx);
+            s.handle_note_card_click(ordered[1], true, false, false, cx);
+            s.handle_note_card_click(ordered[2], true, false, false, cx);
+        });
+        store.read_with(cx, |s, _| {
+            assert!(!s.multi_mode);
+            assert!(s.bulk_selected.is_empty());
+        });
+
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn private_image_attachments_never_open_externally_and_clear_menu_on_lock(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        let priv_path = "private/attachments/00000000-0000-0000-0000-000000000001.enc";
+
+        store.update(cx, |s, cx| {
+            // Private images must never open via external temp-file viewers.
+            s.open_image_externally(priv_path, cx);
+            assert_eq!(
+                s.toast.as_ref().map(|t| t.message.as_str()),
+                Some("Use Save as to export private images")
+            );
+            // Opening a private image context menu clears immediately when locking the vault.
+            s.open_image_context_menu((120, 120), priv_path.to_owned(), "secret".to_owned(), cx);
+            assert!(matches!(
+                s.dialog,
+                Some(crate::store::ActiveDialog::ImageContextMenu { .. })
+            ));
+            s.lock_vault(cx);
+            assert!(s.dialog.is_none());
+        });
 
         engine.shutdown();
     }

@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use aeronote_domain::{Note, NoteSummary};
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, Context, Entity, ExternalPaths, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnimationExt, AnyElement, App, AppContext, Context, CursorStyle, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -34,11 +34,13 @@ use crate::views::tooltip::{
 };
 use crate::views::{
     ModalInputs, active_formats_for_editor, apply_format_action, archive_button,
-    create_markdown_editor, empty_notes, handle_dropped_paths, handle_editor_paste, icon_btn_tip,
-    install_editor_keystroke_interceptor, menu_chevron, orbit_icon, orbit_mark,
-    pick_and_attach_images, render_bulk_bar, render_editor_tag_chip,
-    render_inline_conflict_preview, render_markdown_preview, render_mode_toggle,
-    render_resolve_conflict_bar, render_toast, sync_smooth_caret_theme, update_editor_theme,
+    bind_editor_context_menu, bind_input_context_menu, clear_preview_selection,
+    create_markdown_editor, empty_notes, handle_dropped_paths, handle_editor_paste,
+    has_preview_selection, icon_btn_tip, install_editor_keystroke_interceptor, menu_chevron,
+    orbit_icon, orbit_mark, pick_and_attach_images, preview_selected_text, px_to_i16,
+    render_bulk_bar, render_editor_tag_chip, render_inline_conflict_preview,
+    render_markdown_preview, render_mode_toggle, render_resolve_conflict_bar,
+    render_selectable_preview_title, render_toast, sync_smooth_caret_theme, update_editor_theme,
 };
 use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, WindowController};
 
@@ -395,6 +397,9 @@ impl CompactView {
             let switched_note = note_id != self.synced_note_id;
             self.synced_note_id = note_id;
             self.synced_revision = rev;
+            if switched_note {
+                clear_preview_selection(window, cx);
+            }
             let (title, body) = title_body.unwrap_or_default();
             self.title_input.update(cx, |st, cx| {
                 if switched_note || st.value().as_ref() != title {
@@ -499,9 +504,31 @@ impl CompactView {
             return;
         }
 
-        // 3. Global shortcuts when no blocking modal is open
+        // 4. Global shortcuts when no blocking modal is open
         if ctrl {
             match key {
+                "a" if self.store.read(cx).multi_mode
+                    && !self
+                        .search_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    && !self
+                        .title_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    && !self
+                        .body_editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window) =>
+                {
+                    self.store.update(cx, AppStore::bulk_select_all);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 "n" => {
                     self.store
                         .update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
@@ -534,11 +561,22 @@ impl CompactView {
                     cx.stop_propagation();
                     return;
                 }
+                "s" => {
+                    self.store.update(cx, AppStore::handle_manual_save_shortcut);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 _ => {}
             }
         }
 
         if key == "escape" {
+            if has_preview_selection(window, cx) {
+                clear_preview_selection(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             let search_focused = self
                 .search_input
                 .read(cx)
@@ -695,9 +733,7 @@ impl CompactView {
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .when(!vault_unlocked, |el| {
-                    el.child(orbit_mark(24.0, theme.accent))
-                })
+                .when(!vault_unlocked, |el| el.child(orbit_mark(24.0, theme)))
                 .child(
                     div()
                         .flex_1()
@@ -736,17 +772,17 @@ impl CompactView {
                 // Pure 1-click Private Notes unlock/lock pill: expands smoothly into `[ 🔓 4:59 ]` when unlocked!
                 let lock_w = 34.0 + 44.0 * lock_t;
                 let lock_bg = if vault_unlocked {
-                    theme.accent
+                    theme.vault_accent
                 } else {
                     idle_btn_bg
                 };
                 let lock_ink = if vault_unlocked {
-                    theme.on_accent
+                    theme.vault_on_accent
                 } else {
                     theme.ink
                 };
                 let lock_hover = if vault_unlocked {
-                    theme.accent_hover
+                    theme.vault_accent_hover
                 } else {
                     theme.soft
                 };
@@ -917,6 +953,7 @@ impl CompactView {
                 id: gpui::ElementId::from("compact-search"),
                 debug_selector: Some("compact-search-pill"),
                 input: self.search_input.clone(),
+                store: self.store.clone(),
                 height: 42.0,
                 pad_x: 14.0,
                 icon_size: 17.0,
@@ -1035,8 +1072,8 @@ impl CompactView {
                 list_content = list_content.child(group_header("pin", "Pinned", theme));
                 for (i, note) in pinned.into_iter().enumerate() {
                     let is_sel = bulk_selected.contains(&note.id);
-                    list_content = list_content
-                        .child(self.render_note_card(note, i, multi_mode, is_sel, theme));
+                    list_content =
+                        list_content.child(self.render_note_card(note, i, is_sel, theme));
                 }
             }
             if !others.is_empty() {
@@ -1048,13 +1085,8 @@ impl CompactView {
                 list_content = list_content.child(group_header(icon_name, label, theme));
                 for (i, note) in others.into_iter().enumerate() {
                     let is_sel = bulk_selected.contains(&note.id);
-                    list_content = list_content.child(self.render_note_card(
-                        note,
-                        10_000 + i,
-                        multi_mode,
-                        is_sel,
-                        theme,
-                    ));
+                    list_content =
+                        list_content.child(self.render_note_card(note, 10_000 + i, is_sel, theme));
                 }
             }
         }
@@ -1111,7 +1143,6 @@ impl CompactView {
         &self,
         note: NoteSummary,
         card_key: usize,
-        multi_mode: bool,
         is_selected: bool,
         theme: &OrbitTheme,
     ) -> AnyElement {
@@ -1221,13 +1252,12 @@ impl CompactView {
             .flex_col()
             .gap(px(6.0))
             .cursor_pointer()
-            .on_click(move |_, _, cx| {
+            .on_click(move |ev, _, cx| {
+                let mods = ev.modifiers();
+                let ctrl = mods.control || mods.platform;
+                let shift = mods.shift;
                 store_click.update(cx, |s, cx| {
-                    if multi_mode {
-                        s.toggle_bulk_select(note_id, cx);
-                    } else {
-                        s.select_note(note_id, true, cx);
-                    }
+                    s.handle_note_card_click(note_id, ctrl, shift, true, cx);
                 });
             })
             .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
@@ -1565,17 +1595,21 @@ impl CompactView {
                             gpui::transparent_black()
                         })
                         .child(gpui::Styled::h(
-                            Input::new(&self.title_input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .px_0()
-                                .py_0()
-                                .line_height(px(34.0))
-                                .font_family(FONT_DISPLAY)
-                                .text_size(px(26.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.ink),
+                            bind_input_context_menu(
+                                Input::new(&self.title_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .px_0()
+                                    .py_0()
+                                    .line_height(px(34.0))
+                                    .font_family(FONT_DISPLAY)
+                                    .text_size(px(26.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.ink),
+                                &self.title_input,
+                                &self.store,
+                            ),
                             px(42.0),
                         )),
                 )
@@ -1601,7 +1635,7 @@ impl CompactView {
                     .on_drop::<ExternalPaths>(move |paths, window, cx| {
                         handle_dropped_paths(paths, &drop_editor, &drop_store, window, cx);
                     })
-                    .child(
+                    .child(bind_editor_context_menu(
                         Editor::new(&self.body_editor)
                             .with_size(gpui_component::Size::XSmall)
                             .gutter_style(GutterStyle::default().with_gap(px(0.0)))
@@ -1616,7 +1650,9 @@ impl CompactView {
                             .on_paste(move |item, window, cx| {
                                 handle_editor_paste(item, &paste_editor, &paste_store, window, cx)
                             }),
-                    )
+                        &self.body_editor,
+                        &self.store,
+                    ))
                     .child(TypingMotion {
                         editor: self.body_editor.clone(),
                         note_id: note.id(),
@@ -1702,6 +1738,7 @@ impl CompactView {
                 render_markdown_preview(note_id, &note.body, theme, true, &self.store, cx)
             };
 
+            let store_preview_ctx = self.store.clone();
             div()
                 .id("compact-preview-scroll")
                 .flex_1()
@@ -1715,6 +1752,16 @@ impl CompactView {
                 } else {
                     24.0
                 }))
+                .when(mode == EditorViewMode::Preview, |el| {
+                    el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                        cx.stop_propagation();
+                        let pos = (px_to_i16(ev.position.x), px_to_i16(ev.position.y));
+                        let selected = preview_selected_text(window, cx);
+                        store_preview_ctx.update(cx, |s, cx| {
+                            s.open_preview_context_menu(pos, selected, None, cx);
+                        });
+                    })
+                })
                 .when_some(save_error, |el, err| {
                     el.child(
                         div()
@@ -1739,7 +1786,12 @@ impl CompactView {
                         .line_height(px(34.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.ink)
-                        .child(display_title),
+                        .cursor(CursorStyle::IBeam)
+                        .child(render_selectable_preview_title(
+                            note_id,
+                            display_title,
+                            theme,
+                        )),
                 )
                 .when(
                     mode == EditorViewMode::Preview || !note.frontmatter.tags.is_empty(),
@@ -2199,15 +2251,12 @@ fn build_new_note_morph_spec(
     }
 }
 
-fn px_to_i16(p: gpui::Pixels) -> i16 {
-    #[allow(clippy::cast_possible_truncation)]
-    let v = f32::from(p)
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-    v
-}
-
 fn group_header(icon_name: &str, label: &str, theme: &OrbitTheme) -> AnyElement {
+    let color = if icon_name == "pin" {
+        theme.pin_accent
+    } else {
+        theme.accent
+    };
     div()
         .w_full()
         .pt(px(6.0))
@@ -2217,13 +2266,13 @@ fn group_header(icon_name: &str, label: &str, theme: &OrbitTheme) -> AnyElement 
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .child(orbit_icon(icon_name, 13.0, theme.accent))
+        .child(orbit_icon(icon_name, 13.0, color))
         .child(
             div()
                 .font_family(FONT_DISPLAY)
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.accent)
+                .text_color(color)
                 .child(label.to_owned()),
         )
         .into_any_element()

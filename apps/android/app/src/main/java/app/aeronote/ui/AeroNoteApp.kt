@@ -47,7 +47,6 @@ import app.aeronote.ffi.FfiNote
 import app.aeronote.ui.components.LocalMorphOverlayController
 import app.aeronote.ui.components.MorphOverlayController
 import app.aeronote.ui.components.MorphOverlayLayer
-import app.aeronote.ui.components.OrbitMark
 import app.aeronote.ui.components.rememberOrbitHaptics
 import app.aeronote.ui.screens.LanSyncScreen
 import app.aeronote.ui.screens.AeroNoteDialogs

@@ -1,6 +1,8 @@
 package app.aeronote
 
 import android.app.Application
+import android.content.Context
+import android.os.PowerManager
 import androidx.work.*
 import kotlinx.coroutines.*
 import java.util.concurrent.TimeUnit
@@ -26,6 +28,21 @@ class AeroNoteApplication : Application() {
         super.onCreate()
         preferencesStore = PreferencesStore(this)
         multicastController = LanMulticastController(this)
+        // Ensure periodic background sync remains scheduled with current network constraints
+        // even when the process is restarted silently by WorkManager or the system.
+        appScope.launch {
+            val peersFile = File(vaultDirectory(), ".aeronote/peers.toml")
+            if (!peersFile.exists()) return@launch
+            runCatching {
+                val bridge = getOrOpenBridge()
+                val settings = bridge.getSettings()
+                val hasPaired = bridge.listPeers().any { it.paired }
+                schedulePeriodicSync(
+                    enabled = settings.autoSyncWifi && hasPaired && !syncPaused,
+                    hasRemoteAddresses = settings.remoteAddresses.isNotEmpty(),
+                )
+            }
+        }
     }
 
     fun vaultDirectory(): File {
@@ -46,6 +63,11 @@ class AeroNoteApplication : Application() {
         }
     }
 
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+    }
+
     @Volatile var foreground = false
     @Volatile var syncPaused = false
     val syncMutex = Mutex()
@@ -63,21 +85,31 @@ class AeroNoteApplication : Application() {
         }
     }
 
-    private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-    fun schedulePeriodicSync(enabled: Boolean) {
+    private fun networkConstraints(hasRemoteAddresses: Boolean): Constraints =
+        Constraints.Builder()
+            .setRequiredNetworkType(
+                if (hasRemoteAddresses) NetworkType.CONNECTED else NetworkType.UNMETERED
+            )
+            .build()
+
+    fun schedulePeriodicSync(enabled: Boolean, hasRemoteAddresses: Boolean = false) {
         val manager = WorkManager.getInstance(this)
         if (!enabled) {
             manager.cancelUniqueWork("sync")
             manager.cancelUniqueWork("reconcile")
             return
         }
-        val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES).setConstraints(network).build()
-        manager.enqueueUniquePeriodicWork("reconcile", ExistingPeriodicWorkPolicy.KEEP, request)
+        val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(networkConstraints(hasRemoteAddresses))
+            .build()
+        manager.enqueueUniquePeriodicWork("reconcile", ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
-    fun aeronoteSyncLater(delaySeconds: Long = 5) {
-        val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network)
-            .setInitialDelay(delaySeconds, TimeUnit.SECONDS).build()
-        WorkManager.getInstance(this).enqueueUniqueWork("sync", ExistingWorkPolicy.KEEP, request)
+    fun aeronoteSyncLater(delaySeconds: Long = 5, hasRemoteAddresses: Boolean = false) {
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(networkConstraints(hasRemoteAddresses))
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(this).enqueueUniqueWork("sync", ExistingWorkPolicy.REPLACE, request)
     }
 }

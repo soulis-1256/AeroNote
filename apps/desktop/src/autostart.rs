@@ -228,6 +228,43 @@ pub fn open_folder_in_file_manager(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Opens a local file with the host OS's default external viewer.
+pub fn open_file_in_system_viewer(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("failed to launch xdg-open: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("failed to open file: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("failed to launch open: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = path;
+        Err("opening files is unsupported on this platform".to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

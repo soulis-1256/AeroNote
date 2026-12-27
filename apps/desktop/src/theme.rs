@@ -19,6 +19,11 @@ pub struct OrbitTheme {
     pub soft: Hsla,
     pub select: Hsla,
     pub vault_strip: Hsla,
+    pub vault_accent: Hsla,
+    pub vault_accent_hover: Hsla,
+    pub vault_on_accent: Hsla,
+    pub pin_accent: Hsla,
+    pub pin_bg: Hsla,
     pub ink: Hsla,
     pub muted: Hsla,
     pub line: Hsla,
@@ -38,14 +43,15 @@ pub struct OrbitTheme {
     pub hover: Hsla,
     pub scrim: Hsla,
     pub tag_blue: Hsla,
-    pub tag_pink: Hsla,
-    pub tag_violet: Hsla,
-    pub tag_yellow: Hsla,
+    pub tag_coral: Hsla,
+    pub tag_teal: Hsla,
+    pub tag_amber: Hsla,
     pub code_key: Hsla,
     pub code_value: Hsla,
     pub code_command: Hsla,
     pub code_identifier: Hsla,
     pub tiles: [Hsla; 5],
+    pub is_matugen: bool,
 }
 
 /// Color-matched surface/border/text tokens for one side of the A/B conflict picker.
@@ -126,17 +132,17 @@ impl OrbitTheme {
             _ => {
                 if dark {
                     ChoiceColors {
-                        bg: rgba(0xd9c4_ff1f).into(),
-                        bg_selected: rgba(0xd9c4_ff3d).into(),
-                        border: rgba(0xd9c4_ff88).into(),
-                        fg: rgb(0x00d9_c4ff).into(),
+                        bg: rgba(0xff96_781f).into(),
+                        bg_selected: rgba(0xff96_783d).into(),
+                        border: rgba(0xff96_7888).into(),
+                        fg: rgb(0x00ff_9678).into(),
                     }
                 } else {
                     ChoiceColors {
-                        bg: rgb(0x00f2_ecfc).into(),
-                        bg_selected: rgb(0x00e4_d9f9).into(),
-                        border: rgb(0x0080_5ec2).into(),
-                        fg: rgb(0x0063_40a1).into(),
+                        bg: rgb(0x00ff_efe9).into(),
+                        bg_selected: rgb(0x00ff_ddd3).into(),
+                        border: rgb(0x00d9_5838).into(),
+                        fg: rgb(0x00b0_381c).into(),
                     }
                 }
             }
@@ -149,93 +155,107 @@ impl OrbitTheme {
         if dark { Self::dark() } else { Self::light() }
     }
 
-    /// Exact `:root` light palette.
+    /// Cobalt-led Light palette rooted in the 3-color Folio logo (`#3D4DE5`, `#FF7754`, `#FFC243`)
+    /// on warm paper neutrals (`#FAF9F6` / `#F1EFEA`).
     #[must_use]
     pub fn light() -> Self {
         Self {
-            surface: rgb(0x00fd_fdff).into(),
-            panel: rgb(0x00ed_f0fb).into(),
-            soft: rgb(0x00e6_e9f8).into(),
-            select: rgb(0x00db_e0ff).into(),
-            vault_strip: rgb(0x00d3_d9ff).into(),
-            ink: rgb(0x0017_1b36).into(),
-            muted: rgb(0x0068_6e8a).into(),
-            line: rgb(0x00dc_e0ef).into(),
-            frame: rgb(0x00d4_d7e3).into(),
-            accent: rgb(0x0035_45d8).into(),
-            accent_hover: rgb(0x002d_3bc2).into(),
+            surface: rgb(0x00fa_f9f6).into(),
+            panel: rgb(0x00f1_efea).into(),
+            soft: rgb(0x00e7_e4dc).into(),
+            select: rgb(0x00dc_e3ff).into(),
+            vault_strip: rgb(0x00ff_e6de).into(),
+            vault_accent: rgb(0x00d4_4a2a).into(),
+            vault_accent_hover: rgb(0x00bc_3f22).into(),
+            vault_on_accent: rgb(0x00ff_ffff).into(),
+            pin_accent: rgb(0x00a6_6800).into(),
+            pin_bg: rgb(0x00ff_f3cc).into(),
+            ink: rgb(0x0018_191d).into(),
+            muted: rgb(0x0060_626b).into(),
+            line: rgb(0x00df_dcd4).into(),
+            frame: rgb(0x00d2_cfc6).into(),
+            accent: rgb(0x003d_4de5).into(),
+            accent_hover: rgb(0x0030_3fd0).into(),
             on_accent: rgb(0x00ff_ffff).into(),
             good: rgb(0x0014_6951).into(),
             leaf: rgb(0x00da_f2e7).into(),
-            forest: rgb(0x0020_554a).into(),
-            code_bg: rgb(0x00ec_edf6).into(),
-            warn: rgb(0x0088_4506).into(),
-            warn_bg: rgba(0x8845_0616).into(),
-            warn_border: rgba(0x8845_0640).into(),
-            danger: rgb(0x00b3_213a).into(),
-            danger_bg: rgba(0xb321_3a1c).into(),
-            hover: rgba(0x171b_3612).into(),
-            scrim: rgba(0x1112_2266).into(),
-            tag_blue: rgb(0x0025_45b7).into(),
-            tag_pink: rgb(0x0087_2259).into(),
-            tag_violet: rgb(0x0063_40a1).into(),
-            tag_yellow: rgb(0x0077_5000).into(),
-            code_key: rgb(0x006e_35ac).into(),
-            code_value: rgb(0x0097_4105).into(),
-            code_command: rgb(0x0007_655b).into(),
-            code_identifier: rgb(0x0018_539a).into(),
+            forest: rgb(0x001d_5448).into(),
+            code_bg: rgb(0x00f2_f0eb).into(),
+            warn: rgb(0x009a_5b00).into(),
+            warn_bg: rgba(0xffc2_4324).into(),
+            warn_border: rgba(0xd99b_0055).into(),
+            danger: rgb(0x00c4_2b2b).into(),
+            danger_bg: rgba(0xc42b_2b1a).into(),
+            hover: rgba(0x1819_1d12).into(),
+            scrim: rgba(0x1415_1866).into(),
+            tag_blue: rgb(0x002c_3fd1).into(),
+            tag_coral: rgb(0x00c8_4424).into(),
+            tag_teal: rgb(0x000e_6b5e).into(),
+            tag_amber: rgb(0x0099_5c00).into(),
+            code_key: rgb(0x00c8_4424).into(),
+            code_value: rgb(0x0099_5c00).into(),
+            code_command: rgb(0x000e_6b5e).into(),
+            code_identifier: rgb(0x002c_3fd1).into(),
             tiles: [
-                rgb(0x00d9_defe).into(), // --tile0
-                rgb(0x00ff_df8a).into(), // --tile1
-                rgb(0x00c1_edd3).into(), // --tile2
-                rgb(0x00ff_c3b5).into(), // --tile3
-                rgb(0x00e6_d2fb).into(), // --tile4
+                rgb(0x00d6_e0ff).into(), // --tile0 cobalt sky
+                rgb(0x00ff_e399).into(), // --tile1 marigold
+                rgb(0x00ff_cec0).into(), // --tile2 coral
+                rgb(0x00c7_ecd9).into(), // --tile3 sage mint
+                rgb(0x00ea_e4d7).into(), // --tile4 warm linen
             ],
+            is_matugen: false,
         }
     }
 
-    /// Exact `:root[data-mode=dark]` palette.
+    /// Cobalt-led Dark palette rooted in the 3-color Folio logo (`#7A90FF`, `#FF7754`, `#FFC243`)
+    /// on neutral charcoal surfaces (`#141518` / `#1C1D22`).
     #[must_use]
     pub fn dark() -> Self {
         Self {
-            surface: rgb(0x0018_1a2b).into(),
-            panel: rgb(0x0020_2338).into(),
-            soft: rgb(0x002b_304b).into(),
-            select: rgb(0x0036_3d76).into(),
-            vault_strip: rgb(0x002c_3366).into(),
-            ink: rgb(0x00ef_f1ff).into(),
-            muted: rgb(0x00b1_b8d5).into(),
-            line: rgb(0x0035_3956).into(),
-            frame: rgb(0x0041_4664).into(),
-            accent: rgb(0x00a9_b3ff).into(),
-            accent_hover: rgb(0x00be_c6ff).into(),
-            on_accent: rgb(0x0014_193e).into(),
-            good: rgb(0x0086_dcbe).into(),
-            leaf: rgb(0x0022_493f).into(),
-            forest: rgb(0x00af_f5dc).into(),
-            code_bg: rgb(0x0022_263a).into(),
-            warn: rgb(0x00f3_be80).into(),
-            warn_bg: rgba(0xf3be_8018).into(),
-            warn_border: rgba(0xf3be_8044).into(),
-            danger: rgb(0x00ff_949f).into(),
-            danger_bg: rgba(0xff94_9f22).into(),
-            hover: rgba(0xeff1_ff14).into(),
-            scrim: rgba(0x0607_10a1).into(),
-            tag_blue: rgb(0x00b4_d4ff).into(),
-            tag_pink: rgb(0x00ff_b6d6).into(),
-            tag_violet: rgb(0x00d9_c4ff).into(),
-            tag_yellow: rgb(0x00ff_df91).into(),
-            code_key: rgb(0x00c8_a9ff).into(),
-            code_value: rgb(0x00f8_bc83).into(),
-            code_command: rgb(0x008d_dccc).into(),
-            code_identifier: rgb(0x0093_c5fc).into(),
+            surface: rgb(0x0014_1518).into(),
+            panel: rgb(0x001c_1d22).into(),
+            soft: rgb(0x0025_272e).into(),
+            select: rgb(0x0023_2d5c).into(),
+            vault_strip: rgb(0x0033_1d18).into(),
+            vault_accent: rgb(0x00ff_8b6b).into(),
+            vault_accent_hover: rgb(0x00ff_a085).into(),
+            vault_on_accent: rgb(0x0033_1209).into(),
+            pin_accent: rgb(0x00ff_c84d).into(),
+            pin_bg: rgb(0x003a_2d10).into(),
+            ink: rgb(0x00f3_f2ee).into(),
+            muted: rgb(0x00a0_a3ae).into(),
+            line: rgb(0x002d_2f38).into(),
+            frame: rgb(0x003b_3e4a).into(),
+            accent: rgb(0x007a_90ff).into(),
+            accent_hover: rgb(0x0091_a4ff).into(),
+            on_accent: rgb(0x000b_102e).into(),
+            good: rgb(0x007e_d9b8).into(),
+            leaf: rgb(0x001a_3d33).into(),
+            forest: rgb(0x00a8_f0d5).into(),
+            code_bg: rgb(0x001a_1c21).into(),
+            warn: rgb(0x00ff_c95c).into(),
+            warn_bg: rgba(0xffc2_431a).into(),
+            warn_border: rgba(0xffc2_4344).into(),
+            danger: rgb(0x00ff_8e8e).into(),
+            danger_bg: rgba(0xff8e_8e22).into(),
+            hover: rgba(0xf3f2_ee14).into(),
+            scrim: rgba(0x0809_0ba6).into(),
+            tag_blue: rgb(0x008a_a2ff).into(),
+            tag_coral: rgb(0x00ff_9678).into(),
+            tag_teal: rgb(0x007e_d9b8).into(),
+            tag_amber: rgb(0x00ff_d06b).into(),
+            code_key: rgb(0x00ff_9678).into(),
+            code_value: rgb(0x00ff_d06b).into(),
+            code_command: rgb(0x007e_d9b8).into(),
+            code_identifier: rgb(0x008a_a2ff).into(),
             tiles: [
-                rgb(0x0037_3b65).into(), // --tile0
-                rgb(0x0063_5130).into(), // --tile1
-                rgb(0x0024_4c42).into(), // --tile2
-                rgb(0x0068_3e42).into(), // --tile3
-                rgb(0x0051_3960).into(), // --tile4
+                rgb(0x0024_2f5c).into(), // --tile0 deep cobalt
+                rgb(0x004d_3d1c).into(), // --tile1 deep marigold
+                rgb(0x0054_2b22).into(), // --tile2 deep coral
+                rgb(0x001d_4036).into(), // --tile3 deep sage
+                rgb(0x0038_342d).into(), // --tile4 warm espresso
             ],
+            is_matugen: false,
         }
     }
 
@@ -257,11 +277,11 @@ impl OrbitTheme {
     #[must_use]
     pub fn tag_fg(&self, tag: &str) -> Hsla {
         match tag {
-            "linux" | "dev" => self.tag_violet,
+            "linux" | "dev" => self.tag_teal,
             "config" | "work" | "travel" => self.tag_blue,
             "personal" | "journal" | "finance" => self.good,
-            "books" => self.tag_yellow,
-            "ideas" | "design" => self.tag_pink,
+            "books" => self.tag_amber,
+            "ideas" | "design" => self.tag_coral,
             _ => self.accent,
         }
     }
@@ -367,6 +387,12 @@ pub fn dux_palette() -> Option<(bool, OrbitTheme)> {
     theme.soft = color("surface_container_high")?;
     theme.select = color("primary_container")?;
     theme.vault_strip = theme.select;
+    theme.vault_accent = color("primary")?;
+    theme.vault_on_accent = color("on_primary")?;
+    theme.vault_accent_hover = theme.vault_accent;
+    theme.vault_accent_hover.l = (theme.vault_accent.l * 0.9).min(1.0);
+    theme.pin_accent = theme.vault_accent;
+    theme.pin_bg = theme.select;
     theme.ink = color("on_surface")?;
     theme.muted = color("on_surface_variant")?;
     theme.line = color("outline_variant")?;
@@ -377,6 +403,7 @@ pub fn dux_palette() -> Option<(bool, OrbitTheme)> {
     theme.accent_hover.l = (theme.accent.l * 0.9).min(1.0);
     theme.hover = theme.ink.opacity(if dark { 0.08 } else { 0.07 });
     theme.code_bg = theme.panel;
+    theme.is_matugen = true;
     // Intentionally preserve `OrbitTheme::resolve(dark).tiles` so notes keep their
     // 5 distinct categorical colors even when Dux Matugen tints the app chrome.
     Some((dark, theme))

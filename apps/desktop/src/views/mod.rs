@@ -16,9 +16,10 @@ use gpui::{
     CursorStyle, Div, ElementId, Entity, ExternalPaths, Focusable, FontStyle, FontWeight,
     HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
     PathPromptOptions, ResizeEdge, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, StyledText, Subscription,
-    Window, div, img, prelude::FluentBuilder as _, px, svg,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, Subscription, Window, div,
+    img, prelude::FluentBuilder as _, px, svg,
 };
+use gpui_base::{SelectableText, TextSelection};
 use gpui_component::input::{EditorState, InputEvent, InputHighlighterFactory, InputState};
 use gpui_component::theme::Theme;
 
@@ -29,7 +30,7 @@ use crate::markdown::{
 };
 use crate::store::{
     ActiveDialog, AppStore, EditorViewMode, InlineConflictState, NavDestination, NoteTab,
-    ToastAction,
+    ToastAction, format_byte_size,
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::tooltip::OrbitTooltipExt as _;
@@ -115,8 +116,7 @@ impl ModalInputs {
             | ActiveDialog::VaultGate { .. }
             | ActiveDialog::ConfirmMcpVault
             | ActiveDialog::ConfirmDelete(_)
-            | ActiveDialog::ConfirmBulkDelete
-            | ActiveDialog::ImagePreview { .. } => {
+            | ActiveDialog::ConfirmBulkDelete => {
                 root_focus.focus(window, cx);
             }
             ActiveDialog::NewNoteMenu
@@ -124,6 +124,9 @@ impl ModalInputs {
             | ActiveDialog::TagFilterMenu
             | ActiveDialog::NoteMoreMenu(_)
             | ActiveDialog::CardContextMenu { .. }
+            | ActiveDialog::TextContextMenu { .. }
+            | ActiveDialog::PreviewContextMenu { .. }
+            | ActiveDialog::ImageContextMenu { .. }
             | ActiveDialog::SettingsPicker(_) => {}
         }
     }
@@ -715,13 +718,35 @@ pub fn orbit_icon(name: &str, size_px: f32, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// Renders the canonical `AeroNote` "Free flight" brand mark tinted with `color`.
-pub fn orbit_mark(size_px: f32, color: Hsla) -> AnyElement {
-    svg()
-        .path("icons/aeronote-mark.svg")
+/// Renders the canonical `AeroNote` "Folio" brand mark:
+/// - Default Cobalt theme: vanilla 3-color layered SVG (`#FF7754` coral, `#FFC243` marigold,
+///   `#3D4DE5` cobalt, and white bookmark notch) matching `assets/aeronote-logo.svg`.
+/// - Dux Matugen enabled: monochrome Folio silhouette tinted to the active Matugen accent.
+pub fn orbit_mark(size_px: f32, theme: &OrbitTheme) -> AnyElement {
+    if theme.is_matugen {
+        return svg()
+            .path("icons/aeronote-mark.svg")
+            .size(px(size_px))
+            .text_color(theme.accent)
+            .flex_none()
+            .into_any_element();
+    }
+    let layer = |path: &'static str, color_hex: u32| {
+        svg()
+            .path(path)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .text_color(gpui::rgb(color_hex))
+    };
+    div()
+        .relative()
         .size(px(size_px))
-        .text_color(color)
         .flex_none()
+        .child(layer("icons/aeronote-mark-coral.svg", 0x00ff_7754))
+        .child(layer("icons/aeronote-mark-amber.svg", 0x00ff_c243))
+        .child(layer("icons/aeronote-mark-cobalt.svg", 0x003d_4de5))
+        .child(layer("icons/aeronote-mark-notch.svg", 0x00ff_ffff))
         .into_any_element()
 }
 
@@ -1476,6 +1501,109 @@ pub fn active_formats_for_editor(editor: &Entity<EditorState>, cx: &App) -> Acti
     detect_active_formats(&text, sel)
 }
 
+/// Clamps a GPUI pixel coordinate into a compact `i16` for cursor-anchored context menus.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn px_to_i16(coord: gpui::Pixels) -> i16 {
+    let raw: f32 = coord.into();
+    raw.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
+/// Replaces `gpui-component`'s default IDE right-click menu on a single-line [`Input`] with
+/// `AeroNote`'s Material 3 Expressive text context menu (`Cut` / `Copy` / `Paste` / `Select all`).
+pub fn bind_input_context_menu(
+    input: gpui_component::input::Input,
+    state: &Entity<InputState>,
+    store: &Entity<AppStore>,
+) -> gpui_component::input::Input {
+    let state = state.clone();
+    let store = store.clone();
+    input.context_menu(move |menu, window, cx| {
+        let pos = window.mouse_position();
+        let coords = (px_to_i16(pos.x), px_to_i16(pos.y));
+        let (focus, has_selection, has_text) = {
+            let st = state.read(cx);
+            (
+                st.focus_handle(cx),
+                !st.selected_range().is_empty(),
+                !st.value().is_empty(),
+            )
+        };
+        store.update(cx, |s, cx| {
+            s.open_text_context_menu(coords, focus, has_selection, has_text, false, cx);
+        });
+        menu
+    })
+}
+
+/// Replaces `gpui-component`'s default IDE right-click menu on the Markdown [`Editor`] with
+/// `AeroNote`'s Material 3 Expressive editor context menu.
+pub fn bind_editor_context_menu(
+    editor: gpui_component::input::Editor,
+    state: &Entity<EditorState>,
+    store: &Entity<AppStore>,
+) -> gpui_component::input::Editor {
+    let state = state.clone();
+    let store = store.clone();
+    editor.context_menu(move |menu, window, cx| {
+        let pos = window.mouse_position();
+        let coords = (px_to_i16(pos.x), px_to_i16(pos.y));
+        let (focus, has_selection, has_text) = {
+            let st = state.read(cx);
+            (
+                st.focus_handle(cx),
+                !st.selected_range().is_empty(),
+                !st.value().is_empty(),
+            )
+        };
+        store.update(cx, |s, cx| {
+            s.open_text_context_menu(coords, focus, has_selection, has_text, true, cx);
+        });
+        menu
+    })
+}
+
+/// Returns `Some(caption)` only when an image's alt text looks like a meaningful human caption
+/// rather than a generic auto-pasted label or raw filename (`image`, `pasted-*`, `Screenshot_*`).
+#[must_use]
+pub fn meaningful_image_caption(alt: &str) -> Option<&str> {
+    let trimmed = alt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "image" | "img" | "photo" | "picture" | "pasted image" | "screenshot"
+    ) {
+        return None;
+    }
+    if [
+        "pasted-",
+        "pasted_",
+        "img_",
+        "img-",
+        "pxl_",
+        "screenshot_",
+        "screenshot-",
+        "uploaded_media_",
+        "image-",
+        "image_",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+    {
+        return None;
+    }
+    if [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
 /// Renders a borderless Material 3 Expressive filled tonal text field:
 /// soft tonal container at rest (zero wireframe border) with a crisp accent focus ring while typing.
 pub fn orbit_text_field(
@@ -1483,6 +1611,7 @@ pub fn orbit_text_field(
     prefix: Option<&'static str>,
     height: f32,
     theme: &OrbitTheme,
+    store: &Entity<AppStore>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -1514,7 +1643,7 @@ pub fn orbit_text_field(
             )
         })
         .child(
-            div().flex_1().min_w_0().child(
+            div().flex_1().min_w_0().child(bind_input_context_menu(
                 gpui_component::input::Input::new(input)
                     .appearance(false)
                     .bordered(false)
@@ -1524,7 +1653,9 @@ pub fn orbit_text_field(
                     .py_0()
                     .text_size(px(13.5))
                     .text_color(theme.ink),
-            ),
+                input,
+                store,
+            )),
         )
         .into_any_element()
 }
@@ -1604,9 +1735,46 @@ pub fn render_editor_tag_chip(
         .into_any_element()
 }
 
-/// Renders rich interactive Orbit Markdown blocks (headings, inline styled paragraphs, bullets,
-/// clickable circular `.todoBox` checkboxes, inline local/encrypted images with click-to-zoom,
-/// accent blockquotes, and syntax-highlighted fenced code blocks with a working Copy button).
+/// Renders a selectable preview note title participating in window-scoped text selection
+/// (`document_order = 0`) so dragging from the title into the body copies cleanly as one document.
+pub fn render_selectable_preview_title(
+    note_id: NoteId,
+    title: impl Into<SharedString>,
+    theme: &OrbitTheme,
+) -> SelectableText {
+    SelectableText::new(
+        SharedString::from(format!("md-title-{note_id}")),
+        title.into(),
+    )
+    .document_order(0)
+    .selection_color(theme.accent.opacity(0.28))
+}
+
+/// Clears any active preview text selection (e.g. on note switch, mode toggle, or Escape).
+pub fn clear_preview_selection(window: &mut Window, cx: &mut App) {
+    TextSelection::clear(window, cx);
+}
+
+/// Returns `true` when the window currently has an active preview text selection.
+#[must_use]
+pub fn has_preview_selection(window: &mut Window, cx: &mut App) -> bool {
+    TextSelection::has_selection(window, cx)
+}
+
+/// Returns the currently selected preview text (empty when nothing is highlighted).
+#[must_use]
+pub fn preview_selected_text(window: &mut Window, cx: &mut App) -> String {
+    TextSelection::selected_text(window, cx)
+}
+
+/// Selects all selectable preview text currently rendered in the window.
+pub fn select_all_preview_text(window: &mut Window, cx: &mut App) {
+    TextSelection::select_all(window, cx);
+}
+
+/// Renders rich interactive Orbit Markdown blocks (headings, selectable inline styled paragraphs,
+/// bullets, clickable circular `.todoBox` checkboxes with selectable labels, inline local/encrypted
+/// images with click-to-zoom, accent blockquotes, and syntax-highlighted fenced code blocks).
 pub fn render_markdown_preview(
     note_id: NoteId,
     body: &str,
@@ -1651,8 +1819,16 @@ fn render_markdown_preview_inner(
         .font_family(FONT_DISPLAY)
         .text_color(theme.ink);
 
+    let mut next_order = (id_salt as u64).saturating_mul(10_000).saturating_add(1);
+    let mut take_order = || {
+        let cur = next_order;
+        next_order = next_order.saturating_add(1);
+        cur
+    };
+
     for (raw_idx, block) in blocks.into_iter().enumerate() {
         let block_idx = id_salt.saturating_mul(10_000).saturating_add(raw_idx);
+        let text_id = SharedString::from(format!("md-sel-{note_id}-{block_idx}"));
         match block {
             MdBlock::Blank => {
                 container = container.child(div().h(px(if compact { 15.0 } else { 14.0 })));
@@ -1672,15 +1848,25 @@ fn render_markdown_preview_inner(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.ink)
                         .line_height(px(sz * 1.25))
-                        .child(render_inline_styled_text(
+                        .cursor(CursorStyle::IBeam)
+                        .child(render_selectable_inline_text(
+                            text_id,
+                            take_order(),
                             parse_inline_spans(&text),
                             theme.ink,
+                            false,
                             theme,
                         )),
                 );
             }
             MdBlock::Paragraph { spans } => {
-                container = container.child(render_inline_row(spans, prose_size, theme));
+                container = container.child(render_inline_row(
+                    text_id,
+                    take_order(),
+                    spans,
+                    prose_size,
+                    theme,
+                ));
             }
             MdBlock::Bullet { spans } => {
                 container = container.child(
@@ -1697,12 +1883,13 @@ fn render_markdown_preview_inner(
                                 .text_color(theme.accent)
                                 .child("•"),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(render_inline_row(spans, prose_size, theme)),
-                        ),
+                        .child(div().flex_1().min_w_0().child(render_inline_row(
+                            text_id,
+                            take_order(),
+                            spans,
+                            prose_size,
+                            theme,
+                        ))),
                 );
             }
             MdBlock::OrderedItem { number, spans } => {
@@ -1723,12 +1910,13 @@ fn render_markdown_preview_inner(
                                 .flex_none()
                                 .child(format!("{number}.")),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(render_inline_row(spans, prose_size, theme)),
-                        ),
+                        .child(div().flex_1().min_w_0().child(render_inline_row(
+                            text_id,
+                            take_order(),
+                            spans,
+                            prose_size,
+                            theme,
+                        ))),
                 );
             }
             MdBlock::Checklist {
@@ -1746,7 +1934,6 @@ fn render_markdown_preview_inner(
                 let press_bg = theme.select;
 
                 let checkbox = div()
-                    .mt(px(2.5))
                     .w(px(box_sz))
                     .h(px(box_sz))
                     .border_2()
@@ -1778,114 +1965,286 @@ fn render_markdown_preview_inner(
                         },
                     );
 
+                // Toggle strictly on the checkbox target so dragging checklist text selects
+                // cleanly without accidentally checking/unchecking the task.
+                let checkbox_target = div()
+                    .id(("md-task", block_idx))
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .when(!read_only, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(press_bg).rounded(px(8.0)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                store_click.update(cx, |s, cx| {
+                                    s.toggle_checklist_item(note_id, index, cx);
+                                });
+                            })
+                    })
+                    .child(checkbox);
+
                 container = container.child(
                     div()
-                        .id(("md-task", block_idx))
                         .flex()
                         .flex_row()
                         .items_start()
-                        .gap(px(10.0))
-                        .when(!read_only, |el| {
-                            el.mx(px(-6.0))
-                                .px(px(6.0))
-                                .py(px(4.0))
-                                .rounded(px(12.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .active(move |s| s.bg(press_bg).rounded(px(8.0)))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
-                                    store_click.update(cx, |s, cx| {
-                                        s.toggle_checklist_item(note_id, index, cx);
-                                    });
-                                })
-                        })
-                        .when(read_only, |el| el.py(px(2.0)))
-                        .child(checkbox)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(checked, |el| el.line_through().text_color(theme.muted))
-                                .child(render_inline_row_colored(
-                                    parse_inline_spans(&text),
-                                    prose_size,
-                                    if checked { theme.muted } else { theme.ink },
-                                    theme,
-                                )),
-                        ),
+                        .gap(px(6.0))
+                        .py(px(1.0))
+                        .child(checkbox_target)
+                        .child(div().flex_1().min_w_0().child(render_inline_row_colored(
+                            text_id,
+                            take_order(),
+                            parse_inline_spans(&text),
+                            prose_size,
+                            if checked { theme.muted } else { theme.ink },
+                            checked,
+                            theme,
+                        ))),
                 );
             }
             MdBlock::Image { alt, path } => {
-                let loaded = store.read(cx).load_preview_image(&path);
+                let loaded = store.read(cx).load_preview_image_info(&path);
                 let card = match loaded {
-                    Ok(image) => {
-                        let store_zoom = store.clone();
-                        let zoom_path = path.clone();
-                        let zoom_alt = alt.clone();
-                        let hover_border = theme.accent;
+                    Ok(info) => {
+                        let store_ctx = store.clone();
+                        let store_copy = store.clone();
+                        let store_save = store.clone();
+                        let store_open = store.clone();
+                        let ctx_path = path.clone();
+                        let ctx_alt = alt.clone();
+                        let copy_path = path.clone();
+                        let save_path = path.clone();
+                        let save_alt = alt.clone();
+                        let open_path = path.clone();
+                        let is_private = info.is_private;
+                        let caption = meaningful_image_caption(&alt).map(ToOwned::to_owned);
+                        let meta_label = {
+                            let size_str = format_byte_size(info.byte_len);
+                            match info.dimensions {
+                                Some((w, h)) => {
+                                    format!("{} · {w}×{h} · {size_str}", info.format_label)
+                                }
+                                None => format!("{} · {size_str}", info.format_label),
+                            }
+                        };
+                        let open_hover_bg = theme.accent_hover;
+                        let max_h = if compact { 240.0_f32 } else { 440.0_f32 };
+                        let min_card_w = if compact { 240.0_f32 } else { 320.0_f32 };
+
+                        // Compute aspect-locked media frame so GPUI's `img` never allocates
+                        // empty letterbox bars above or below wide/tall images.
+                        let (card_max_w, media_frame): (Option<f32>, AnyElement) =
+                            if let Some((nat_w, nat_h)) = info.dimensions {
+                                let nw = f32::from(
+                                    u16::try_from(nat_w.min(u32::from(u16::MAX)))
+                                        .unwrap_or(u16::MAX),
+                                );
+                                let nh = f32::from(
+                                    u16::try_from(nat_h.min(u32::from(u16::MAX)))
+                                        .unwrap_or(u16::MAX),
+                                );
+                                let ratio = (nw / nh).max(0.05);
+                                let natural_fit_w = nw.min(max_h * ratio);
+                                let card_w = natural_fit_w.max(min_card_w);
+                                let frame = div()
+                                    .w_full()
+                                    .flex()
+                                    .justify_center()
+                                    .bg(theme.soft.opacity(0.45))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .max_w(px(natural_fit_w))
+                                            .aspect_ratio(ratio)
+                                            .overflow_hidden()
+                                            .child(
+                                                img(info.image)
+                                                    .size_full()
+                                                    .object_fit(ObjectFit::Contain),
+                                            ),
+                                    )
+                                    .into_any_element();
+                                (Some(card_w), frame)
+                            } else {
+                                let frame = div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .child(
+                                        img(info.image)
+                                            .max_w_full()
+                                            .max_h(px(max_h))
+                                            .object_fit(ObjectFit::Contain),
+                                    )
+                                    .into_any_element();
+                                (None, frame)
+                            };
+
+                        // Single unified Material 3 Expressive bottom bar: info on left, actions on right.
+                        let bottom_bar = div()
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .when_some(caption, |el, text| {
+                                        el.child(
+                                            div()
+                                                .truncate()
+                                                .font_family(FONT_DISPLAY)
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.ink)
+                                                .child(text),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(11.0))
+                                            .text_color(theme.muted)
+                                            .child(meta_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .when(!is_private, |el| {
+                                        el.child(
+                                            div()
+                                                .id(("md-img-open", block_idx))
+                                                .h(px(30.0))
+                                                .pl(px(10.0))
+                                                .pr(px(12.0))
+                                                .rounded_full()
+                                                .bg(theme.accent)
+                                                .text_color(theme.on_accent)
+                                                .font_family(FONT_DISPLAY)
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(open_hover_bg))
+                                                .active(|s| s.rounded(px(10.0)))
+                                                .orbit_tooltip("Open in image viewer")
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    store_open.update(cx, |s, cx| {
+                                                        s.open_image_externally(&open_path, cx);
+                                                    });
+                                                })
+                                                .child(orbit_icon(
+                                                    "external-link",
+                                                    13.5,
+                                                    theme.on_accent,
+                                                ))
+                                                .child("Open"),
+                                        )
+                                    })
+                                    .child(icon_btn_tip(
+                                        ("md-img-copy", block_idx),
+                                        "copy",
+                                        "Copy image",
+                                        30.0,
+                                        14.5,
+                                        theme.ink,
+                                        Some(theme.soft),
+                                        theme.select,
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            store_copy.update(cx, |s, cx| {
+                                                s.copy_image_to_clipboard(&copy_path, cx);
+                                            });
+                                        },
+                                    ))
+                                    .child(icon_btn_tip(
+                                        ("md-img-save", block_idx),
+                                        "download",
+                                        "Save image as…",
+                                        30.0,
+                                        14.5,
+                                        theme.ink,
+                                        Some(theme.soft),
+                                        theme.select,
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            store_save.update(cx, |s, cx| {
+                                                s.save_image_as(&save_path, &save_alt, cx);
+                                            });
+                                        },
+                                    )),
+                            );
+
                         div()
                             .id(("md-image-wrap", block_idx))
                             .w_full()
-                            .my(px(4.0))
+                            .my(px(6.0))
                             .flex()
                             .flex_row()
                             .child(
                                 div()
                                     .id(("md-image", block_idx))
-                                    .max_w_full()
-                                    .rounded(px(12.0))
+                                    .w_full()
+                                    .when_some(card_max_w, |el, w| el.max_w(px(w)))
+                                    .rounded(px(20.0))
                                     .bg(theme.panel)
-                                    .border_1()
-                                    .border_color(theme.line)
                                     .overflow_hidden()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.border_color(hover_border))
-                                    .orbit_tooltip("Click to enlarge")
-                                    .on_click(move |_, _, cx| {
-                                        store_zoom.update(cx, |s, cx| {
-                                            s.open_dialog(
-                                                ActiveDialog::ImagePreview {
-                                                    path: zoom_path.clone(),
-                                                    alt: zoom_alt.clone(),
-                                                },
+                                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                                        cx.stop_propagation();
+                                        let pos =
+                                            (px_to_i16(ev.position.x), px_to_i16(ev.position.y));
+                                        store_ctx.update(cx, |s, cx| {
+                                            s.open_image_context_menu(
+                                                pos,
+                                                ctx_path.clone(),
+                                                ctx_alt.clone(),
                                                 cx,
                                             );
                                         });
                                     })
                                     .flex()
                                     .flex_col()
-                                    .child(
-                                        img(image)
-                                            .max_w_full()
-                                            .max_h(px(if compact { 215.0 } else { 255.0 }))
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                                    .when(!alt.trim().is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .px(px(12.0))
-                                                .py(px(6.0))
-                                                .border_t_1()
-                                                .border_color(theme.line)
-                                                .text_size(px(12.0))
-                                                .text_color(theme.muted)
-                                                .truncate()
-                                                .child(alt),
-                                        )
-                                    }),
+                                    .child(media_frame)
+                                    .child(bottom_bar),
                             )
                     }
                     Err(reason) => div()
                         .id(("md-image-missing", block_idx))
                         .w_full()
                         .my(px(4.0))
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(px(12.0))
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .rounded(px(18.0))
                         .bg(theme.panel)
-                        .border_1()
-                        .border_color(theme.line)
                         .flex()
                         .flex_row()
                         .items_center()
@@ -1926,64 +2285,73 @@ fn render_markdown_preview_inner(
                         .text_size(px(if compact { 16.0 } else { 19.0 }))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.accent)
-                        .child(render_inline_styled_text(
+                        .cursor(CursorStyle::IBeam)
+                        .child(render_selectable_inline_text(
+                            text_id,
+                            take_order(),
                             parse_inline_spans(&text),
                             theme.accent,
+                            false,
                             theme,
                         )),
                 );
             }
             MdBlock::CodeBlock { lang, code } => {
                 let store_copy = store.clone();
+                let store_code_ctx = store.clone();
                 let code_for_copy = code.clone();
-                let mut code_lines = div()
+                let code_for_ctx = code.clone();
+                let mut full_code = String::with_capacity(code.len() + 16);
+                let mut highlights = Vec::new();
+                for (line_idx, line) in code.lines().enumerate() {
+                    if line_idx > 0 {
+                        full_code.push('\n');
+                    }
+                    let tokens = tokenize_code_line(line);
+                    for (kind, text) in tokens {
+                        let start = full_code.len();
+                        full_code.push_str(&text);
+                        let end = full_code.len();
+                        if kind != CodeTokenKind::Plain && end > start {
+                            let color = match kind {
+                                CodeTokenKind::Key => theme.code_key,
+                                CodeTokenKind::Value => theme.code_value,
+                                CodeTokenKind::Command => theme.code_command,
+                                CodeTokenKind::Identifier => theme.code_identifier,
+                                CodeTokenKind::Plain => theme.ink,
+                            };
+                            highlights.push((
+                                start..end,
+                                HighlightStyle {
+                                    color: Some(color),
+                                    ..HighlightStyle::default()
+                                },
+                            ));
+                        }
+                    }
+                }
+                if full_code.is_empty() {
+                    full_code.push(' ');
+                }
+
+                let code_lines = div()
                     .id(("code-scroll", block_idx))
                     .w_full()
                     .overflow_x_scroll()
                     .px(px(14.0))
                     .py(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
                     .font_family(FONT_MONO)
-                    .text_size(px(13.0));
-
-                for line in code.lines() {
-                    let tokens = tokenize_code_line(line);
-                    if tokens.is_empty() {
-                        code_lines = code_lines.child(div().whitespace_nowrap().child(" "));
-                    } else {
-                        let mut full_line = String::with_capacity(line.len());
-                        let mut highlights = Vec::new();
-                        for (kind, text) in tokens {
-                            let start = full_line.len();
-                            full_line.push_str(&text);
-                            let end = full_line.len();
-                            if kind != CodeTokenKind::Plain && end > start {
-                                let color = match kind {
-                                    CodeTokenKind::Key => theme.code_key,
-                                    CodeTokenKind::Value => theme.code_value,
-                                    CodeTokenKind::Command => theme.code_command,
-                                    CodeTokenKind::Identifier => theme.code_identifier,
-                                    CodeTokenKind::Plain => theme.ink,
-                                };
-                                highlights.push((
-                                    start..end,
-                                    HighlightStyle {
-                                        color: Some(color),
-                                        ..HighlightStyle::default()
-                                    },
-                                ));
-                            }
-                        }
-                        code_lines = code_lines.child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(theme.ink)
-                                .child(StyledText::new(full_line).with_highlights(highlights)),
-                        );
-                    }
-                }
+                    .text_size(px(13.0))
+                    .line_height(px(20.0))
+                    .text_color(theme.ink)
+                    .whitespace_nowrap()
+                    .cursor(CursorStyle::IBeam)
+                    .child(
+                        SelectableText::new(text_id, full_code)
+                            .document_order(take_order())
+                            .highlights(highlights)
+                            .selection_color(theme.accent.opacity(0.28)),
+                    );
 
                 container = container.child(
                     div()
@@ -1994,6 +2362,21 @@ fn render_markdown_preview_inner(
                         .border_1()
                         .border_color(theme.line)
                         .overflow_hidden()
+                        .when(!read_only, |el| {
+                            el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                                cx.stop_propagation();
+                                let pos = (px_to_i16(ev.position.x), px_to_i16(ev.position.y));
+                                let selected = preview_selected_text(window, cx);
+                                store_code_ctx.update(cx, |s, cx| {
+                                    s.open_preview_context_menu(
+                                        pos,
+                                        selected,
+                                        Some(code_for_ctx.clone()),
+                                        cx,
+                                    );
+                                });
+                            })
+                        })
                         .child(
                             div()
                                 .h(px(33.0))
@@ -2029,6 +2412,9 @@ fn render_markdown_preview_inner(
                                             let hover = theme.hover;
                                             let ink = theme.ink;
                                             move |s| s.bg(hover).text_color(ink)
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
                                         })
                                         .on_click(move |_, _, cx| {
                                             store_copy.update(cx, |s, cx| {
@@ -2313,14 +2699,31 @@ pub fn render_resolve_conflict_bar(
     }
 }
 
-fn render_inline_row(spans: Vec<InlineSpan>, font_size: f32, theme: &OrbitTheme) -> Div {
-    render_inline_row_colored(spans, font_size, theme.ink, theme)
+fn render_inline_row(
+    id: impl Into<ElementId>,
+    document_order: u64,
+    spans: Vec<InlineSpan>,
+    font_size: f32,
+    theme: &OrbitTheme,
+) -> Div {
+    render_inline_row_colored(
+        id,
+        document_order,
+        spans,
+        font_size,
+        theme.ink,
+        false,
+        theme,
+    )
 }
 
 fn render_inline_row_colored(
+    id: impl Into<ElementId>,
+    document_order: u64,
     spans: Vec<InlineSpan>,
     font_size: f32,
     text_color: Hsla,
+    strike_all: bool,
     theme: &OrbitTheme,
 ) -> Div {
     div()
@@ -2328,21 +2731,51 @@ fn render_inline_row_colored(
         .text_size(px(font_size))
         .line_height(px(font_size * 1.6))
         .text_color(text_color)
-        .child(render_inline_styled_text(spans, text_color, theme))
+        .cursor(CursorStyle::IBeam)
+        .child(render_selectable_inline_text(
+            id,
+            document_order,
+            spans,
+            text_color,
+            strike_all,
+            theme,
+        ))
 }
 
-/// Builds a single flowing GPUI `StyledText` with highlight runs for bold, italic,
-/// strikethrough, and inline code so wrapped prose never breaks onto jagged lines.
-fn render_inline_styled_text(
+/// Builds a single flowing selectable GPUI text run with highlight ranges for bold, italic,
+/// strikethrough, and inline code so wrapped prose selects smoothly across blocks.
+fn render_selectable_inline_text(
+    id: impl Into<ElementId>,
+    document_order: u64,
     spans: Vec<InlineSpan>,
     base_color: Hsla,
+    strike_all: bool,
     theme: &OrbitTheme,
-) -> StyledText {
+) -> SelectableText {
     let mut full = String::new();
     let mut highlights = Vec::new();
+    let base_strike = strike_all.then(|| StrikethroughStyle {
+        thickness: px(1.0),
+        color: Some(base_color),
+    });
     for span in spans {
         match span {
-            InlineSpan::Plain(t) => full.push_str(&t),
+            InlineSpan::Plain(t) => {
+                let start = full.len();
+                full.push_str(&t);
+                let end = full.len();
+                if end > start
+                    && let Some(strike) = base_strike
+                {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            strikethrough: Some(strike),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
             InlineSpan::Bold(t) => {
                 let start = full.len();
                 full.push_str(&t);
@@ -2352,6 +2785,7 @@ fn render_inline_styled_text(
                         start..end,
                         HighlightStyle {
                             font_weight: Some(FontWeight::BOLD),
+                            strikethrough: base_strike,
                             ..HighlightStyle::default()
                         },
                     ));
@@ -2366,6 +2800,7 @@ fn render_inline_styled_text(
                         start..end,
                         HighlightStyle {
                             font_style: Some(FontStyle::Italic),
+                            strikethrough: base_strike,
                             ..HighlightStyle::default()
                         },
                     ));
@@ -2404,13 +2839,17 @@ fn render_inline_styled_text(
                             theme.accent
                         }),
                         background_color: Some(theme.select),
+                        strikethrough: base_strike,
                         ..HighlightStyle::default()
                     },
                 ));
             }
         }
     }
-    StyledText::new(full).with_highlights(highlights)
+    SelectableText::new(id, full)
+        .document_order(document_order)
+        .highlights(highlights)
+        .selection_color(theme.accent.opacity(0.28))
 }
 
 /// Renders a crisp black-on-white QR code matrix with integer pixel cells (zero subpixel seams).

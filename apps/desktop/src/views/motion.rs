@@ -330,6 +330,7 @@ pub(super) struct ExpressiveSearchBar {
     pub id: ElementId,
     pub debug_selector: Option<&'static str>,
     pub input: Entity<InputState>,
+    pub store: Entity<crate::store::AppStore>,
     pub height: f32,
     pub pad_x: f32,
     pub icon_size: f32,
@@ -368,6 +369,7 @@ impl RenderOnce for ExpressiveSearchBar {
         let clear_size = if height >= 40.0 { 24.0 } else { 22.0 };
         let colors = self.colors;
         let input = self.input;
+        let store = self.store;
         let shortcut_hint = self.shortcut_hint;
         let clear_id = self.clear_id;
         let on_clear = self.on_clear;
@@ -396,6 +398,7 @@ impl RenderOnce for ExpressiveSearchBar {
                 };
                 let hover_state = hover_state.clone();
                 let input_for_down = input.clone();
+                let store_ctx = store.clone();
                 let on_clear = on_clear.clone();
 
                 wrap.child(
@@ -435,11 +438,15 @@ impl RenderOnce for ExpressiveSearchBar {
                         )
                         .child(
                             div().flex_1().min_w_0().overflow_hidden().child(
-                                Input::new(&input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .px_0(),
+                                super::bind_input_context_menu(
+                                    Input::new(&input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false)
+                                        .px_0(),
+                                    &input,
+                                    &store_ctx,
+                                ),
                             ),
                         )
                         .when(has_query, |el| {

@@ -35,8 +35,23 @@ pub struct OrbitAssets;
 
 impl AssetSource for OrbitAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "icons/aeronote-mark.svg" {
-            return Ok(Some(Cow::Borrowed(AERONOTE_MARK_SVG.as_bytes())));
+        match path {
+            "icons/aeronote-mark.svg" => {
+                return Ok(Some(Cow::Borrowed(AERONOTE_MARK_SVG.as_bytes())));
+            }
+            "icons/aeronote-mark-coral.svg" => {
+                return Ok(Some(Cow::Borrowed(AERONOTE_MARK_CORAL_SVG.as_bytes())));
+            }
+            "icons/aeronote-mark-amber.svg" => {
+                return Ok(Some(Cow::Borrowed(AERONOTE_MARK_AMBER_SVG.as_bytes())));
+            }
+            "icons/aeronote-mark-cobalt.svg" => {
+                return Ok(Some(Cow::Borrowed(AERONOTE_MARK_COBALT_SVG.as_bytes())));
+            }
+            "icons/aeronote-mark-notch.svg" => {
+                return Ok(Some(Cow::Borrowed(AERONOTE_MARK_NOTCH_SVG.as_bytes())));
+            }
+            _ => {}
         }
         if let Some(name) = path
             .strip_prefix("icons/")
@@ -54,7 +69,13 @@ impl AssetSource for OrbitAssets {
                 .iter()
                 .map(|n| SharedString::from(format!("icons/{n}.svg")))
                 .collect();
-            items.push(SharedString::from("icons/aeronote-mark.svg"));
+            items.extend([
+                SharedString::from("icons/aeronote-mark.svg"),
+                SharedString::from("icons/aeronote-mark-coral.svg"),
+                SharedString::from("icons/aeronote-mark-amber.svg"),
+                SharedString::from("icons/aeronote-mark-cobalt.svg"),
+                SharedString::from("icons/aeronote-mark-notch.svg"),
+            ]);
             return Ok(items);
         }
         Ok(Vec::new())
@@ -64,12 +85,19 @@ impl AssetSource for OrbitAssets {
 /// Canonical `AeroNote` "Folio" brand mark (`currentColor`, `viewBox="0 0 128 128"`).
 const AERONOTE_MARK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 128 128" fill="currentColor"><path d="M6 48Q4 40 12 38L17 36 27 93ZM24 29Q22 20 31 18L42 16 32 81ZM52 18Q54 7 65 9L91 14 85 45 96 39 103 48 109 17 113 18Q124 20 122 31L108 110Q106 121 95 119L49 111Q38 109 40 98Z"/></svg>"#;
 
+/// Exact layered vector shapes from `assets/aeronote-logo.svg` for crisp multi-color GPUI rendering.
+const AERONOTE_MARK_CORAL_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><g transform="translate(64 64) scale(0.92) translate(-61.5 -67.4)"><g transform="translate(3 5)"><g transform="rotate(-40 64 84)"><rect x="34" y="12" width="70" height="96" rx="13" fill="currentColor"/></g></g></g></svg>"#;
+const AERONOTE_MARK_AMBER_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><g transform="translate(64 64) scale(0.92) translate(-61.5 -67.4)"><g transform="translate(3 5)"><g transform="rotate(-12 64 84)"><rect x="34" y="12" width="70" height="96" rx="13" fill="currentColor"/></g></g></g></svg>"#;
+const AERONOTE_MARK_COBALT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><g transform="translate(64 64) scale(0.92) translate(-61.5 -67.4)"><g transform="translate(3 5)"><g transform="rotate(16 64 84)"><rect x="34" y="12" width="70" height="96" rx="13" fill="currentColor"/></g></g></g></svg>"#;
+const AERONOTE_MARK_NOTCH_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><g transform="translate(64 64) scale(0.92) translate(-61.5 -67.4)"><g transform="translate(3 5)"><g transform="rotate(16 64 84)"><path fill="currentColor" d="M75 12H91V44L83 38 75 44Z"/></g></g></g></svg>"#;
+
 const ICON_NAMES: &[&str] = &[
     "archive",
     "arrow",
     "backspace",
     "bold",
     "check",
+    "clipboard",
     "clock",
     "close",
     "code",
@@ -79,6 +107,7 @@ const ICON_NAMES: &[&str] = &[
     "down",
     "download",
     "expand",
+    "external-link",
     "eye",
     "file",
     "filter",
@@ -108,6 +137,7 @@ const ICON_NAMES: &[&str] = &[
     "quote",
     "restore",
     "right",
+    "scissors",
     "search",
     "select",
     "server",
@@ -137,6 +167,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"backspace" => include_bytes!("../assets/icons/backspace.svg"),
         b"bold" => include_bytes!("../assets/icons/bold.svg"),
         b"check" => include_bytes!("../assets/icons/check.svg"),
+        b"clipboard" => include_bytes!("../assets/icons/clipboard.svg"),
         b"clock" => include_bytes!("../assets/icons/clock.svg"),
         b"close" => include_bytes!("../assets/icons/close.svg"),
         b"code" => include_bytes!("../assets/icons/code.svg"),
@@ -146,6 +177,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"down" => include_bytes!("../assets/icons/down.svg"),
         b"download" => include_bytes!("../assets/icons/download.svg"),
         b"expand" => include_bytes!("../assets/icons/expand.svg"),
+        b"external-link" => include_bytes!("../assets/icons/external-link.svg"),
         b"eye" => include_bytes!("../assets/icons/eye.svg"),
         b"file" => include_bytes!("../assets/icons/file.svg"),
         b"filter" => include_bytes!("../assets/icons/filter.svg"),
@@ -175,6 +207,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"quote" => include_bytes!("../assets/icons/quote.svg"),
         b"restore" => include_bytes!("../assets/icons/restore.svg"),
         b"right" => include_bytes!("../assets/icons/right.svg"),
+        b"scissors" => include_bytes!("../assets/icons/scissors.svg"),
         b"search" => include_bytes!("../assets/icons/search.svg"),
         b"select" => include_bytes!("../assets/icons/select.svg"),
         b"server" => include_bytes!("../assets/icons/server.svg"),

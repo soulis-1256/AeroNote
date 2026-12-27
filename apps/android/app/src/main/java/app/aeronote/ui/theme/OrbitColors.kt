@@ -6,60 +6,60 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Canonical Orbit Light Tokens
-val OrbitLightSurface = Color(0xFFFDFDFF)
-val OrbitLightPanel = Color(0xFFEDF0FB)
-val OrbitLightSoft = Color(0xFFE6E9F8)
-val OrbitLightCode = Color(0xFFECEDF6)
-val OrbitLightSelect = Color(0xFFDBE0FF)
-val OrbitLightInk = Color(0xFF171B36)
-val OrbitLightMuted = Color(0xFF686E8A)
-val OrbitLightLine = Color(0xFFDCE0EF)
-val OrbitLightAccent = Color(0xFF3545D8)
+// Cobalt-led Light Tokens (rooted in Folio #3D4DE5 cobalt, #FF7754 coral, #FFC243 marigold on warm paper)
+val OrbitLightSurface = Color(0xFFFAF9F6)
+val OrbitLightPanel = Color(0xFFF1EFEA)
+val OrbitLightSoft = Color(0xFFE7E4DC)
+val OrbitLightCode = Color(0xFFF2F0EB)
+val OrbitLightSelect = Color(0xFFDCE3FF)
+val OrbitLightInk = Color(0xFF18191D)
+val OrbitLightMuted = Color(0xFF60626B)
+val OrbitLightLine = Color(0xFFDFDCD4)
+val OrbitLightAccent = Color(0xFF3D4DE5)
 val OrbitLightOnAccent = Color(0xFFFFFFFF)
 val OrbitLightGood = Color(0xFF146951)
 val OrbitLightLeaf = Color(0xFFDAF2E7)
-val OrbitLightForest = Color(0xFF20554A)
-val OrbitLightWarn = Color(0xFF884506)
-val OrbitLightWarnBg = Color(0xFFFFF1E0)
-val OrbitLightDanger = Color(0xFFB3261E)
-val OrbitLightDangerBg = Color(0xFFFCE8E6)
-val OrbitLightVaultStrip = Color(0xFFD3D9FF)
+val OrbitLightForest = Color(0xFF1D5448)
+val OrbitLightWarn = Color(0xFF9A5B00)
+val OrbitLightWarnBg = Color(0xFFFFF4D9)
+val OrbitLightDanger = Color(0xFFC42B2B)
+val OrbitLightDangerBg = Color(0xFFFDE8E8)
+val OrbitLightVaultStrip = Color(0xFFFFE6DE)
 
 val OrbitLightTiles = listOf(
-    Color(0xFFD9DEFE), // --tile0 periwinkle
-    Color(0xFFFFDF8A), // --tile1 butter yellow
-    Color(0xFFC1EDD3), // --tile2 mint
-    Color(0xFFFFC3B5), // --tile3 coral peach
-    Color(0xFFE6D2FB), // --tile4 lavender
+    Color(0xFFD6E0FF), // --tile0 cobalt sky
+    Color(0xFFFFE399), // --tile1 marigold
+    Color(0xFFFFCEC0), // --tile2 coral
+    Color(0xFFC7ECD9), // --tile3 sage mint
+    Color(0xFFEAE4D7), // --tile4 warm linen
 )
 
-// Canonical Orbit Dark Tokens
-val OrbitDarkSurface = Color(0xFF181A2B)
-val OrbitDarkPanel = Color(0xFF202338)
-val OrbitDarkSoft = Color(0xFF2B304B)
-val OrbitDarkCode = Color(0xFF22263A)
-val OrbitDarkSelect = Color(0xFF363D76)
-val OrbitDarkInk = Color(0xFFEFF1FF)
-val OrbitDarkMuted = Color(0xFFB1B8D5)
-val OrbitDarkLine = Color(0xFF353956)
-val OrbitDarkAccent = Color(0xFFA9B3FF)
-val OrbitDarkOnAccent = Color(0xFF14193E)
-val OrbitDarkGood = Color(0xFF86DCBE)
-val OrbitDarkLeaf = Color(0xFF22493F)
-val OrbitDarkForest = Color(0xFFAFF5DC)
-val OrbitDarkWarn = Color(0xFFF3BE80)
-val OrbitDarkWarnBg = Color(0xFF3B2D1F)
-val OrbitDarkDanger = Color(0xFFFFB4AB)
-val OrbitDarkDangerBg = Color(0xFF472529)
-val OrbitDarkVaultStrip = Color(0xFF2C3366)
+// Cobalt-led Dark Tokens (rooted in Folio #7A90FF cobalt, #FF7754 coral, #FFC243 marigold on neutral charcoal)
+val OrbitDarkSurface = Color(0xFF141518)
+val OrbitDarkPanel = Color(0xFF1C1D22)
+val OrbitDarkSoft = Color(0xFF25272E)
+val OrbitDarkCode = Color(0xFF1A1C21)
+val OrbitDarkSelect = Color(0xFF232D5C)
+val OrbitDarkInk = Color(0xFFF3F2EE)
+val OrbitDarkMuted = Color(0xFFA0A3AE)
+val OrbitDarkLine = Color(0xFF2D2F38)
+val OrbitDarkAccent = Color(0xFF7A90FF)
+val OrbitDarkOnAccent = Color(0xFF0B102E)
+val OrbitDarkGood = Color(0xFF7ED9B8)
+val OrbitDarkLeaf = Color(0xFF1A3D33)
+val OrbitDarkForest = Color(0xFFA8F0D5)
+val OrbitDarkWarn = Color(0xFFFFC95C)
+val OrbitDarkWarnBg = Color(0xFF362A14)
+val OrbitDarkDanger = Color(0xFFFF8E8E)
+val OrbitDarkDangerBg = Color(0xFF451F24)
+val OrbitDarkVaultStrip = Color(0xFF331D18)
 
 val OrbitDarkTiles = listOf(
-    Color(0xFF373B65), // --tile0
-    Color(0xFF635130), // --tile1
-    Color(0xFF244C42), // --tile2
-    Color(0xFF683E42), // --tile3
-    Color(0xFF513960), // --tile4
+    Color(0xFF242F5C), // --tile0 deep cobalt
+    Color(0xFF4D3D1C), // --tile1 deep marigold
+    Color(0xFF542B22), // --tile2 deep coral
+    Color(0xFF1D4036), // --tile3 deep sage
+    Color(0xFF38342D), // --tile4 warm espresso
 )
 
 val OrbitLightColorScheme = lightColorScheme(
@@ -71,10 +71,10 @@ val OrbitLightColorScheme = lightColorScheme(
     onSecondary = Color.White,
     secondaryContainer = OrbitLightLeaf,
     onSecondaryContainer = OrbitLightForest,
-    tertiary = Color(0xFF7A2C74),
+    tertiary = Color(0xFFD44E2D),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFCEAFF),
-    onTertiaryContainer = Color(0xFF4A1546),
+    tertiaryContainer = Color(0xFFFFE4DC),
+    onTertiaryContainer = Color(0xFF6B1E0B),
     background = OrbitLightSurface,
     onBackground = OrbitLightInk,
     surface = OrbitLightSurface,
@@ -103,10 +103,10 @@ val OrbitDarkColorScheme = darkColorScheme(
     onSecondary = Color(0xFF0A2A20),
     secondaryContainer = OrbitDarkLeaf,
     onSecondaryContainer = OrbitDarkForest,
-    tertiary = Color(0xFFEDB8CE),
-    onTertiary = Color(0xFF482536),
-    tertiaryContainer = Color(0xFF603B4D),
-    onTertiaryContainer = Color(0xFFFFD8E7),
+    tertiary = Color(0xFFFF9678),
+    onTertiary = Color(0xFF471509),
+    tertiaryContainer = Color(0xFF54281C),
+    onTertiaryContainer = Color(0xFFFFDBD1),
     background = OrbitDarkSurface,
     onBackground = OrbitDarkInk,
     surface = OrbitDarkSurface,
@@ -121,7 +121,7 @@ val OrbitDarkColorScheme = darkColorScheme(
     outline = OrbitDarkMuted,
     outlineVariant = OrbitDarkLine,
     error = OrbitDarkDanger,
-    onError = Color(0xFF690005),
+    onError = Color(0xFF5C0A0A),
     errorContainer = OrbitDarkDangerBg,
     onErrorContainer = OrbitDarkDanger,
 )
@@ -158,16 +158,16 @@ data class OrbitExtendedColors(
                 OrbitDarkAccent,
                 OrbitDarkGood,
                 OrbitDarkWarn,
-                Color(0xFFEDB8CE),
-                Color(0xFF93C5FC),
+                Color(0xFFFF9678),
+                Color(0xFF8AA2FF),
             )
         } else {
             listOf(
                 OrbitLightAccent,
                 OrbitLightGood,
                 OrbitLightWarn,
-                Color(0xFF7A2C74),
-                Color(0xFF18539A),
+                Color(0xFFC84424),
+                Color(0xFF2C3FD1),
             )
         }
         return palette[Math.floorMod(h.toInt(), palette.size)]
@@ -178,38 +178,38 @@ val LightOrbitExtended = OrbitExtendedColors(
     isDark = false,
     tiles = OrbitLightTiles,
     vaultStrip = OrbitLightVaultStrip,
-    cardTagBg = Color(0x66FDFDFF),
+    cardTagBg = Color(0x66FAF9F6),
     tileInk = OrbitLightInk,
-    tileMuted = Color(0xFF4F5570),
+    tileMuted = Color(0xFF4B4D56),
     positive = OrbitLightGood,
     positiveContainer = OrbitLightLeaf,
     onPositiveContainer = OrbitLightForest,
     warn = OrbitLightWarn,
     warnContainer = OrbitLightWarnBg,
     codeBg = OrbitLightCode,
-    codeKey = Color(0xFF6E35AC),
-    codeValue = Color(0xFF974105),
-    codeCommand = Color(0xFF07655B),
-    codeIdentifier = Color(0xFF18539A),
+    codeKey = Color(0xFFC84424),
+    codeValue = Color(0xFF995C00),
+    codeCommand = Color(0xFF0E6B5E),
+    codeIdentifier = Color(0xFF2C3FD1),
 )
 
 val DarkOrbitExtended = OrbitExtendedColors(
     isDark = true,
     tiles = OrbitDarkTiles,
     vaultStrip = OrbitDarkVaultStrip,
-    cardTagBg = Color(0x47181A2B),
+    cardTagBg = Color(0x47141518),
     tileInk = OrbitDarkInk,
-    tileMuted = Color(0xFFC4CAE6),
+    tileMuted = Color(0xFFC8CBD4),
     positive = OrbitDarkGood,
     positiveContainer = OrbitDarkLeaf,
     onPositiveContainer = OrbitDarkForest,
     warn = OrbitDarkWarn,
     warnContainer = OrbitDarkWarnBg,
     codeBg = OrbitDarkCode,
-    codeKey = Color(0xFFC8A9FF),
-    codeValue = Color(0xFFF8BC83),
-    codeCommand = Color(0xFF8DDCCC),
-    codeIdentifier = Color(0xFF93C5FC),
+    codeKey = Color(0xFFFF9678),
+    codeValue = Color(0xFFFFD06B),
+    codeCommand = Color(0xFF7ED9B8),
+    codeIdentifier = Color(0xFF8AA2FF),
 )
 
 val LocalOrbitColors = staticCompositionLocalOf { LightOrbitExtended }

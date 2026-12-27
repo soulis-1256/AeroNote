@@ -1904,3 +1904,49 @@ async fn offline_peer_sync_returns_unreachable_without_setting_sticky_sync_error
     desk.stop_lan_sync().await;
     desk.shutdown();
 }
+
+#[test]
+fn attachment_cleanup_timer_is_independent_from_trash_timer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = AeroNoteEngine::open_with_options(&test_options(dir.path(), DeviceKind::Desktop))
+        .expect("open engine");
+
+    let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let rel = engine
+        .import_attachment_bytes(&png, false)
+        .expect("import png");
+
+    // Backdate orphan stamp to 2 days ago.
+    engine
+        .storage()
+        .mark_attachment_orphaned(&rel, chrono::Utc::now() - chrono::TimeDelta::days(2))
+        .expect("mark orphaned");
+
+    // 1. Trash = 1 day, Attachments = Never (0) -> attachment must stay intact.
+    engine
+        .update_settings(|s| {
+            s.trash_days = 1;
+            s.attachment_cleanup_days = 0;
+        })
+        .expect("settings");
+    engine.clean_trash().expect("clean trash");
+    assert!(
+        dir.path().join(&rel).exists(),
+        "attachment_cleanup_days = 0 must preserve orphaned attachments even when trash_days = 1"
+    );
+
+    // 2. Trash = Never (0), Attachments = 1 day -> orphaned attachment must be swept.
+    engine
+        .update_settings(|s| {
+            s.trash_days = 0;
+            s.attachment_cleanup_days = 1;
+        })
+        .expect("settings");
+    engine.clean_trash().expect("clean trash");
+    assert!(
+        !dir.path().join(&rel).exists(),
+        "attachment_cleanup_days = 1 must sweep 2-day-old orphan even when trash_days = 0"
+    );
+
+    engine.shutdown();
+}

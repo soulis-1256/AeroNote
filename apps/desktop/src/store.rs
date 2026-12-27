@@ -15,11 +15,13 @@ use aeronote_mcp::McpHttpHandle;
 use aeronote_sync::{InlineConflictView, PinPairingSession, QrPairingSession};
 use chrono::{DateTime, Utc};
 use gpui::{
-    App, ClipboardItem, Context, Entity, Image, ImageFormat, PathPromptOptions, SharedString,
-    WeakEntity,
+    App, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat, PathPromptOptions,
+    SharedString, WeakEntity,
 };
 
-use crate::autostart::{open_folder_in_file_manager, sync_startup_registration};
+use crate::autostart::{
+    open_file_in_system_viewer, open_folder_in_file_manager, sync_startup_registration,
+};
 use crate::theme::{OrbitTheme, sync_gpui_component_theme};
 use crate::tray::refresh_tray_menu;
 
@@ -126,17 +128,44 @@ pub enum ActiveDialog {
         note_id: NoteId,
         pos: (i16, i16),
     },
+    /// Right-click context menu on any text input or the Markdown body editor.
+    TextContextMenu {
+        pos: (i16, i16),
+        has_selection: bool,
+        has_text: bool,
+        is_editor: bool,
+    },
+    /// Right-click context menu on Markdown Preview prose or a fenced code block.
+    PreviewContextMenu {
+        pos: (i16, i16),
+        selected_text: String,
+        code_block: Option<String>,
+    },
+    /// Right-click context menu on an inline Preview image attachment.
+    ImageContextMenu {
+        pos: (i16, i16),
+        path: String,
+        alt: String,
+    },
     /// Inline Settings dropdown picker.
     SettingsPicker(SettingsPickerKind),
     /// 4-digit PIN setup / unlock / change-PIN dialpad modal dialog.
     VaultGate {
         create_after_unlock: bool,
     },
-    /// Full-view image lightbox modal when clicking an inline preview image.
-    ImagePreview {
-        path: String,
-        alt: String,
-    },
+}
+
+/// Cached decoded image attachment alongside lightweight format and pixel metadata.
+#[derive(Clone)]
+pub struct ImageAttachmentInfo {
+    pub image: Arc<Image>,
+    pub format_label: &'static str,
+    #[cfg(target_os = "linux")]
+    pub mime_type: &'static str,
+    pub extension: String,
+    pub byte_len: usize,
+    pub dimensions: Option<(u32, u32)>,
+    pub is_private: bool,
 }
 
 impl ActiveDialog {
@@ -154,7 +183,6 @@ impl ActiveDialog {
                 | Self::ConfirmMcpVault
                 | Self::ConfirmDelete(_)
                 | Self::ConfirmBulkDelete
-                | Self::ImagePreview { .. }
         )
     }
 }
@@ -164,6 +192,7 @@ impl ActiveDialog {
 pub enum SettingsPickerKind {
     AutoLock,
     Retention,
+    Attachments,
 }
 
 /// Commands dispatched from background Tokio tasks (LAN sync, IPC server, MCP HTTP) back
@@ -225,6 +254,7 @@ pub struct AppStore {
     pub tags: Vec<(String, usize)>,
     pub multi_mode: bool,
     pub bulk_selected: HashSet<NoteId>,
+    pub bulk_anchor: Option<NoteId>,
 
     pub selected_note_id: Option<NoteId>,
     pub active_note: Option<Note>,
@@ -272,6 +302,7 @@ pub struct AppStore {
 
     // Transient UI overlays
     pub dialog: Option<ActiveDialog>,
+    pub text_menu_focus: Option<FocusHandle>,
     pub inline_conflict: Option<InlineConflictState>,
     pub window_is_compact: bool,
     pub toast: Option<ToastNotice>,
@@ -279,7 +310,7 @@ pub struct AppStore {
     file_dialog_closed_at: Option<Instant>,
     /// In-memory decoded image cache keyed by normalized vault-relative attachment path.
     /// Private entries are purged immediately when the Private Vault locks.
-    image_cache: Mutex<HashMap<String, Arc<Image>>>,
+    image_cache: Mutex<HashMap<String, ImageAttachmentInfo>>,
 }
 
 impl std::fmt::Debug for AppStore {
@@ -346,6 +377,7 @@ impl AppStore {
             tags: Vec::new(),
             multi_mode: false,
             bulk_selected: HashSet::new(),
+            bulk_anchor: None,
             selected_note_id: None,
             active_note: None,
             active_is_draft: false,
@@ -380,6 +412,7 @@ impl AppStore {
             mcp_private_allowed: false,
             mcp_audit: Vec::new(),
             dialog: None,
+            text_menu_focus: None,
             inline_conflict: None,
             window_is_compact: initial_compact,
             toast: None,
@@ -473,9 +506,63 @@ impl AppStore {
         self.vault_setup_confirming = false;
         self.vault_change_old_pin.clear();
         self.vault_change_new_pin.clear();
+        self.text_menu_focus = None;
         self.dialog = None;
         self.dialog_close_nonce = self.dialog_close_nonce.wrapping_add(1);
         cx.notify();
+    }
+
+    /// Opens the Material 3 Expressive right-click menu for a text input or the Markdown editor.
+    pub fn open_text_context_menu(
+        &mut self,
+        pos: (i16, i16),
+        focus: FocusHandle,
+        has_selection: bool,
+        has_text: bool,
+        is_editor: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_menu_focus = Some(focus);
+        self.open_dialog(
+            ActiveDialog::TextContextMenu {
+                pos,
+                has_selection,
+                has_text,
+                is_editor,
+            },
+            cx,
+        );
+    }
+
+    /// Opens the Material 3 Expressive right-click menu in Preview mode.
+    pub fn open_preview_context_menu(
+        &mut self,
+        pos: (i16, i16),
+        selected_text: String,
+        code_block: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_menu_focus = None;
+        self.open_dialog(
+            ActiveDialog::PreviewContextMenu {
+                pos,
+                selected_text,
+                code_block,
+            },
+            cx,
+        );
+    }
+
+    /// Opens the Material 3 Expressive right-click menu for an inline Preview image.
+    pub fn open_image_context_menu(
+        &mut self,
+        pos: (i16, i16),
+        path: String,
+        alt: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.text_menu_focus = None;
+        self.open_dialog(ActiveDialog::ImageContextMenu { pos, path, alt }, cx);
     }
 
     /// Displays a transient Orbit toast notification.
@@ -558,6 +645,8 @@ impl AppStore {
             self.vault_unlocked = unlocked;
             if !unlocked {
                 self.mcp_private_allowed = false;
+                self.clear_private_image_cache();
+                self.dismiss_private_image_overlays();
                 self.trash.retain(|t| !t.private);
                 self.clear_inline_conflict_if_active();
                 self.leave_private_view();
@@ -840,6 +929,7 @@ impl AppStore {
         self.search_query.clear();
         self.multi_mode = false;
         self.bulk_selected.clear();
+        self.bulk_anchor = None;
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
@@ -912,6 +1002,7 @@ impl AppStore {
         self.tab = tab;
         self.multi_mode = false;
         self.bulk_selected.clear();
+        self.bulk_anchor = None;
         self.clear_inline_conflict_if_active();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
@@ -935,6 +1026,7 @@ impl AppStore {
         self.search_query = query;
         self.multi_mode = false;
         self.bulk_selected.clear();
+        self.bulk_anchor = None;
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
@@ -944,6 +1036,7 @@ impl AppStore {
         self.tag_filter = tag;
         self.multi_mode = false;
         self.bulk_selected.clear();
+        self.bulk_anchor = None;
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
@@ -1226,6 +1319,40 @@ impl AppStore {
         cx.notify();
     }
 
+    /// Resolves a note's display title (falling back to `"Untitled"` if blank).
+    #[must_use]
+    pub fn note_display_title(&self, id: NoteId) -> String {
+        let raw = if let Some(active) = self.active_note.as_ref().filter(|n| n.id() == id) {
+            Some(active.frontmatter.title.as_str())
+        } else {
+            self.notes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| n.title.as_str())
+        };
+        if let Some(title) = raw {
+            let trimmed = title.trim();
+            return if trimmed.is_empty() {
+                "Untitled".to_owned()
+            } else {
+                trimmed.to_owned()
+            };
+        }
+        self.engine
+            .get_note(id)
+            .ok()
+            .map(|n| n.frontmatter.title.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Untitled".to_owned())
+    }
+
+    /// Handles `Ctrl+S` / `Cmd+S`: flushes any pending untitled rename and reassures the user
+    /// that edits are saved automatically.
+    pub fn handle_manual_save_shortcut(&mut self, cx: &mut Context<Self>) {
+        self.rename_active_if_untitled();
+        self.show_toast("AeroNote autosaves - no need to save manually", cx);
+    }
+
     /// Syncs the active note's on-disk filename and archive folder with its title
     /// (called on title blur, Enter, note switch, mode toggle, or window close).
     pub fn rename_active_if_untitled(&mut self) {
@@ -1284,19 +1411,20 @@ impl AppStore {
         Ok((alt, rel))
     }
 
-    /// Loads (and caches in RAM) a vault-local image attachment for Preview / Lightbox rendering.
+    /// Loads (and caches in RAM) a vault-local image attachment along with format/pixel metadata.
     /// Private attachments are decrypted strictly while unlocked and cleared immediately on lock.
-    pub fn load_preview_image(&self, raw_ref: &str) -> Result<Arc<Image>, String> {
+    pub fn load_preview_image_info(&self, raw_ref: &str) -> Result<ImageAttachmentInfo, String> {
         let Some(key) = aeronote_app::storage::normalize_attachment_ref(raw_ref) else {
             return Err("External or unsupported image path".to_owned());
         };
-        if key.starts_with("private/") && !self.vault_unlocked {
+        let is_private = key.starts_with("private/");
+        if is_private && !self.vault_unlocked {
             return Err("Unlock private notes to view image".to_owned());
         }
         if let Ok(cache) = self.image_cache.lock()
             && let Some(cached) = cache.get(&key)
         {
-            return Ok(Arc::clone(cached));
+            return Ok(cached.clone());
         }
         let data = self.engine.read_attachment(&key).map_err(|e| match e {
             aeronote_domain::DomainError::VaultLocked => {
@@ -1304,24 +1432,137 @@ impl AppStore {
             }
             _ => "Image file not found".to_owned(),
         })?;
-        let format = match data.extension.as_str() {
-            "png" => ImageFormat::Png,
-            "jpg" | "jpeg" => ImageFormat::Jpeg,
-            "webp" => ImageFormat::Webp,
-            "gif" => ImageFormat::Gif,
+        let (format, format_label, mime_type) = match data.extension.as_str() {
+            "png" => (ImageFormat::Png, "PNG", "image/png"),
+            "jpg" | "jpeg" => (ImageFormat::Jpeg, "JPEG", "image/jpeg"),
+            "webp" => (ImageFormat::Webp, "WebP", "image/webp"),
+            "gif" => (ImageFormat::Gif, "GIF", "image/gif"),
             _ => return Err("Unsupported image format".to_owned()),
         };
-        let img = Arc::new(Image::from_bytes(format, data.bytes));
+        let _ = mime_type;
+        let byte_len = data.bytes.len();
+        let dimensions = parse_image_dimensions(&data.bytes);
+        let info = ImageAttachmentInfo {
+            image: Arc::new(Image::from_bytes(format, data.bytes)),
+            format_label,
+            #[cfg(target_os = "linux")]
+            mime_type,
+            extension: data.extension,
+            byte_len,
+            dimensions,
+            is_private,
+        };
         if let Ok(mut cache) = self.image_cache.lock() {
-            cache.insert(key, Arc::clone(&img));
+            cache.insert(key, info.clone());
         }
-        Ok(img)
+        Ok(info)
+    }
+
+    /// Copies a vault-local image attachment to the OS clipboard (including external Linux
+    /// Wayland/X11 clipboard servers via `wl-copy` / `xclip` where GPUI's native backend only
+    /// forwards text).
+    pub fn copy_image_to_clipboard(&mut self, raw_ref: &str, cx: &mut Context<Self>) {
+        let info = match self.load_preview_image_info(raw_ref) {
+            Ok(info) => info,
+            Err(err) => {
+                self.show_toast(err, cx);
+                return;
+            }
+        };
+        cx.write_to_clipboard(ClipboardItem::new_image(&info.image));
+        #[cfg(target_os = "linux")]
+        copy_image_bytes_linux(info.image.bytes().to_vec(), info.mime_type);
+        self.show_toast("Copied image", cx);
+    }
+
+    /// Exports a vault-local image attachment (public or unlocked private) via the OS Save dialog.
+    pub fn save_image_as(&mut self, raw_ref: &str, alt: &str, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        let info = match self.load_preview_image_info(raw_ref) {
+            Ok(info) => info,
+            Err(err) => {
+                self.show_toast(err, cx);
+                return;
+            }
+        };
+        let bytes = info.image.bytes().to_vec();
+        let suggested = sanitize_image_export_name(alt, &info.extension);
+        let default_dir = default_export_directory(self.engine.vault_path());
+        self.file_dialog_open = true;
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let picked = rx.await;
+            let _ = this.update(cx, |s, cx| {
+                s.finish_file_dialog();
+                match picked {
+                    Ok(Ok(Some(dest))) => {
+                        if let Some(parent) = dest.parent()
+                            && !parent.as_os_str().is_empty()
+                        {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        match std::fs::write(&dest, &bytes) {
+                            Ok(()) => {
+                                let name = dest
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&suggested);
+                                let folder = dest.parent().unwrap_or(&dest).to_path_buf();
+                                s.show_toast_with_folder(format!("Saved {name}"), folder, cx);
+                            }
+                            Err(err) => s.show_toast(format!("Save failed: {err}"), cx),
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(_)) | Err(_) => {
+                        s.show_toast("Couldn't open save dialog", cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a public vault image directly in the OS default viewer. Refuses private attachments
+    /// so decrypted private files are never written to temporary directories.
+    pub fn open_image_externally(&mut self, raw_ref: &str, cx: &mut Context<Self>) {
+        let Some(key) = aeronote_app::storage::normalize_attachment_ref(raw_ref) else {
+            self.show_toast("Unsupported image path", cx);
+            return;
+        };
+        if key.starts_with("private/") {
+            self.show_toast("Use Save as to export private images", cx);
+            return;
+        }
+        let full_path = self.engine.vault_path().join(&key);
+        if !full_path.is_file() {
+            self.show_toast("Image file not found", cx);
+            return;
+        }
+        if let Err(err) = open_file_in_system_viewer(&full_path) {
+            self.show_toast(err, cx);
+        }
     }
 
     /// Evicts every decrypted private image from RAM (called on lock or auto-lock).
     pub fn clear_private_image_cache(&self) {
         if let Ok(mut cache) = self.image_cache.lock() {
             cache.retain(|k, _| !k.starts_with("private/"));
+        }
+    }
+
+    /// Closes any open image context menu pointing at a private attachment.
+    fn dismiss_private_image_overlays(&mut self) {
+        let is_private_overlay = matches!(
+            &self.dialog,
+            Some(ActiveDialog::ImageContextMenu { path, .. })
+                if aeronote_app::storage::normalize_attachment_ref(path)
+                    .is_some_and(|k| k.starts_with("private/"))
+        );
+        if is_private_overlay {
+            self.dialog = None;
         }
     }
 
@@ -1656,6 +1897,7 @@ impl AppStore {
         self.multi_mode = !self.multi_mode;
         if !self.multi_mode {
             self.bulk_selected.clear();
+            self.bulk_anchor = None;
         }
         cx.notify();
     }
@@ -1665,7 +1907,76 @@ impl AppStore {
         if !self.bulk_selected.remove(&id) {
             self.bulk_selected.insert(id);
         }
+        self.bulk_anchor = Some(id);
         cx.notify();
+    }
+
+    /// Handles a note card click with file-manager modifier support:
+    /// - `Shift+Click`: selects the contiguous visual range from the last anchor (or active note)
+    ///   to `id` (`Ctrl+Shift+Click` adds that range to the existing selection).
+    /// - `Ctrl+Click` / `Cmd+Click`: enters multi-select and toggles `id`, exiting multi-select
+    ///   when the last checked note is unchecked.
+    /// - Plain click in `multi_mode`: toggles `id` in the bulk selection.
+    /// - Plain click normally: opens `id` and records it as the anchor for subsequent `Shift+Click`.
+    pub fn handle_note_card_click(
+        &mut self,
+        id: NoteId,
+        ctrl: bool,
+        shift: bool,
+        open_compact_editor: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if shift {
+            let ordered: Vec<NoteId> = self
+                .notes
+                .iter()
+                .filter(|n| n.pinned)
+                .chain(self.notes.iter().filter(|n| !n.pinned))
+                .map(|n| n.id)
+                .collect();
+            let anchor = self.bulk_anchor.or(self.selected_note_id).unwrap_or(id);
+            self.multi_mode = true;
+            if !ctrl {
+                self.bulk_selected.clear();
+            }
+            if let (Some(a_idx), Some(b_idx)) = (
+                ordered.iter().position(|n| *n == anchor),
+                ordered.iter().position(|n| *n == id),
+            ) {
+                let (lo, hi) = if a_idx <= b_idx {
+                    (a_idx, b_idx)
+                } else {
+                    (b_idx, a_idx)
+                };
+                for nid in &ordered[lo..=hi] {
+                    self.bulk_selected.insert(*nid);
+                }
+            } else {
+                self.bulk_selected.insert(id);
+            }
+            self.bulk_anchor = Some(anchor);
+            cx.notify();
+            return;
+        }
+        if ctrl {
+            self.multi_mode = true;
+            if !self.bulk_selected.remove(&id) {
+                self.bulk_selected.insert(id);
+            }
+            self.bulk_anchor = Some(id);
+            if self.bulk_selected.is_empty() {
+                self.multi_mode = false;
+                self.bulk_anchor = None;
+            }
+            cx.notify();
+            return;
+        }
+        if self.multi_mode {
+            self.toggle_bulk_select(id, cx);
+            return;
+        }
+        self.bulk_anchor = Some(id);
+        self.select_note(id, open_compact_editor, cx);
     }
 
     pub fn bulk_select_all(&mut self, cx: &mut Context<Self>) {
@@ -1686,6 +1997,7 @@ impl AppStore {
     pub fn clear_bulk_selection(&mut self, cx: &mut Context<Self>) {
         self.multi_mode = false;
         self.bulk_selected.clear();
+        self.bulk_anchor = None;
         cx.notify();
     }
 
@@ -2093,12 +2405,7 @@ impl AppStore {
         self.mcp_private_allowed = false;
         self.vault_remaining_secs = None;
         self.clear_private_image_cache();
-        if matches!(
-            &self.dialog,
-            Some(ActiveDialog::ImagePreview { path, .. }) if path.starts_with("private/")
-        ) {
-            self.dialog = None;
-        }
+        self.dismiss_private_image_overlays();
         self.clear_inline_conflict_if_active();
         self.leave_private_view();
         self.reload_all_sync();
@@ -2851,12 +3158,7 @@ impl AppStore {
                 }
                 EngineEvent::VaultLocked => {
                     self.clear_private_image_cache();
-                    if matches!(
-                        &self.dialog,
-                        Some(ActiveDialog::ImagePreview { path, .. }) if path.starts_with("private/")
-                    ) {
-                        self.dialog = None;
-                    }
+                    self.dismiss_private_image_overlays();
                     self.reload_all_sync();
                     cx.notify();
                 }
@@ -3110,6 +3412,165 @@ fn write_exported_notes(
     Ok(written)
 }
 
+/// Formats a byte count cleanly for attachment metadata badges (`412 B`, `18 KB`, `1.4 MB`).
+#[must_use]
+pub fn format_byte_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        let tenths = (bytes * 10 + 524_288) / (1024 * 1024);
+        format!("{}.{} MB", tenths / 10, tenths % 10)
+    }
+}
+
+/// Parses natural pixel dimensions `(width, height)` directly from PNG, GIF, JPEG, or WebP headers.
+#[must_use]
+pub fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk (width at 16..20, height at 20..24).
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (width > 0 && height > 0).then_some((width, height));
+    }
+    // GIF87a / GIF89a: little-endian u16 width & height at 6..10.
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let width = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+        let height = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        return (width > 0 && height > 0).then_some((width, height));
+    }
+    // WebP (RIFF....WEBP)
+    if bytes.len() >= 25 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" if bytes.len() >= 30 => {
+                let width = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]) + 1;
+                let height = u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]) + 1;
+                return Some((width, height));
+            }
+            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let width = (bits & 0x3FFF) + 1;
+                let height = ((bits >> 14) & 0x3FFF) + 1;
+                return Some((width, height));
+            }
+            b"VP8 " if bytes.len() >= 30 && bytes[23..26] == [0x9d, 0x01, 0x2a] => {
+                let width = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
+                let height = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
+                return (width > 0 && height > 0).then_some((width, height));
+            }
+            _ => return None,
+        }
+    }
+    // JPEG: scan markers until any SOF frame header.
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut offset = 2usize;
+        while offset + 3 < bytes.len() {
+            if bytes[offset] != 0xFF {
+                offset += 1;
+                continue;
+            }
+            while offset < bytes.len() && bytes[offset] == 0xFF {
+                offset += 1;
+            }
+            let Some(&marker) = bytes.get(offset) else {
+                break;
+            };
+            offset += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+                continue;
+            }
+            let (Some(&len_hi), Some(&len_lo)) = (bytes.get(offset), bytes.get(offset + 1)) else {
+                break;
+            };
+            let seg_len = usize::from(u16::from_be_bytes([len_hi, len_lo]));
+            if seg_len < 2 || offset + seg_len > bytes.len() {
+                break;
+            }
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && seg_len >= 7 {
+                let height = u32::from(u16::from_be_bytes([bytes[offset + 3], bytes[offset + 4]]));
+                let width = u32::from(u16::from_be_bytes([bytes[offset + 5], bytes[offset + 6]]));
+                return (width > 0 && height > 0).then_some((width, height));
+            }
+            offset += seg_len;
+        }
+    }
+    None
+}
+
+fn sanitize_image_export_name(alt: &str, ext: &str) -> String {
+    let mut stem = String::new();
+    for ch in alt.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            stem.push(ch);
+        } else if ch.is_whitespace() && !stem.ends_with('-') && !stem.is_empty() {
+            stem.push('-');
+        }
+    }
+    let stem = stem.trim_matches(|c| c == '.' || c == '-');
+    let clean_ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let ext_suffix = if clean_ext.is_empty() {
+        "png"
+    } else {
+        clean_ext.as_str()
+    };
+    if stem.is_empty() {
+        return format!("image.{ext_suffix}");
+    }
+    let lower = stem.to_ascii_lowercase();
+    if lower.ends_with(&format!(".{ext_suffix}")) {
+        stem.to_owned()
+    } else {
+        format!("{stem}.{ext_suffix}")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn copy_image_bytes_linux(bytes: Vec<u8>, mime_type: &'static str) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    let _ = std::thread::Builder::new()
+        .name("aeronote-img-clip".to_owned())
+        .spawn(move || {
+            let try_pipe = |program: &str, args: &[&str]| -> bool {
+                let Ok(mut child) = Command::new(program)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    return false;
+                };
+                if let Some(mut stdin) = child.stdin.take()
+                    && stdin.write_all(&bytes).is_err()
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                child.wait().is_ok_and(|s| s.success())
+            };
+
+            if has_wayland && try_pipe("wl-copy", &["--type", mime_type]) {
+                return;
+            }
+            if has_x11 {
+                let _ = try_pipe("xclip", &["-selection", "clipboard", "-t", mime_type, "-i"]);
+            }
+        });
+}
+
 fn format_bulk_export_toast(written: usize, skipped_private: usize) -> String {
     let noun = if written == 1 { "note" } else { "notes" };
     if skipped_private > 0 {
@@ -3121,8 +3582,47 @@ fn format_bulk_export_toast(written: usize, skipped_private: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_trash_remaining_at;
+    use super::{
+        format_byte_size, format_trash_remaining_at, parse_image_dimensions,
+        sanitize_image_export_name,
+    };
     use chrono::{DateTime, TimeDelta};
+
+    #[test]
+    fn parses_png_gif_jpeg_and_webp_dimensions() {
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[16..20].copy_from_slice(&1920u32.to_be_bytes());
+        png[20..24].copy_from_slice(&1080u32.to_be_bytes());
+        assert_eq!(parse_image_dimensions(&png), Some((1920, 1080)));
+
+        let mut gif = *b"GIF89a\x40\x01\xf0\x00";
+        assert_eq!(parse_image_dimensions(&gif), Some((320, 240)));
+        gif[4] = b'7';
+        assert_eq!(parse_image_dimensions(&gif), Some((320, 240)));
+
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x02,
+            0x58, 0x03, 0x20, 0x03, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        ];
+        assert_eq!(parse_image_dimensions(&jpeg), Some((800, 600)));
+
+        let mut webp_vp8x = vec![0u8; 30];
+        webp_vp8x[..4].copy_from_slice(b"RIFF");
+        webp_vp8x[8..16].copy_from_slice(b"WEBPVP8X");
+        webp_vp8x[24..27].copy_from_slice(&[0x7F, 0x02, 0x00]); // 639 + 1 = 640
+        webp_vp8x[27..30].copy_from_slice(&[0xDF, 0x01, 0x00]); // 479 + 1 = 480
+        assert_eq!(parse_image_dimensions(&webp_vp8x), Some((640, 480)));
+
+        assert_eq!(format_byte_size(412), "412 B");
+        assert_eq!(format_byte_size(18_432), "18 KB");
+        assert_eq!(format_byte_size(1_500_000), "1.4 MB");
+        assert_eq!(
+            sanitize_image_export_name("Architecture diagram", "png"),
+            "Architecture-diagram.png"
+        );
+        assert_eq!(sanitize_image_export_name("   ", "jpg"), "image.jpg");
+    }
 
     #[test]
     fn formats_auto_removal_countdown_clearly() {

@@ -358,6 +358,18 @@ impl AeroNoteEngine {
         peer_id: &PeerId,
         direct_addrs: Option<Vec<SocketAddr>>,
     ) -> DomainResult<SyncRoundSummary> {
+        self.sync_with_peer_with_probe_timeout(peer_id, direct_addrs, Duration::from_millis(1500))
+            .await
+    }
+
+    /// Runs a LAN sync round-trip with a custom direct-IP fallback probe timeout (used by
+    /// mobile background workers waking a sleeping Wi-Fi radio).
+    pub async fn sync_with_peer_with_probe_timeout(
+        &self,
+        peer_id: &PeerId,
+        direct_addrs: Option<Vec<SocketAddr>>,
+        fast_probe_timeout: Duration,
+    ) -> DomainResult<SyncRoundSummary> {
         let node = self
             .active_sync_node()
             .ok_or_else(|| DomainError::SyncFailure("Sync is off".to_owned()))?;
@@ -403,7 +415,7 @@ impl AeroNoteEngine {
             peer_name: peer_name.clone(),
         });
         let result = if fast_probe {
-            node.sync_with_peer_with_timeout(peer_id, direct_addrs, Duration::from_millis(1500))
+            node.sync_with_peer_with_timeout(peer_id, direct_addrs, fast_probe_timeout)
                 .await
         } else {
             node.sync_with_peer(peer_id, direct_addrs).await
@@ -416,12 +428,16 @@ impl AeroNoteEngine {
                 });
                 Ok(summary)
             }
-            Err(DomainError::PeerUnreachable(_)) => {
-                // Offline/sleeping companion devices are normal and must not stick a global error badge.
+            Err(DomainError::PeerUnreachable(reason)) => {
+                // Offline/sleeping companion devices (including mid-round disconnects when a phone
+                // closes briefly) are normal and must not stick a global error badge.
                 self.set_sync_state(SyncState::Idle);
-                Err(DomainError::PeerUnreachable(format!(
-                    "{peer_label} is offline"
-                )))
+                let msg = if reason.contains("disconnected") {
+                    format!("{peer_label} disconnected before sync finished")
+                } else {
+                    format!("{peer_label} is offline")
+                };
+                Err(DomainError::PeerUnreachable(msg))
             }
             Err(err) => {
                 let message = match &err {

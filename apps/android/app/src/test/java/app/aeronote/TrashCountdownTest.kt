@@ -1,5 +1,6 @@
 package app.aeronote
 
+import app.aeronote.ui.screens.formatRetentionDays
 import app.aeronote.ui.screens.formatTrashRemaining
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -18,5 +19,12 @@ class TrashCountdownTest {
         assertEquals("1 hour left", formatTrashRemaining(now - (30L * day) + hour + 60_000L, 30u, now))
         assertEquals("< 1 hour left", formatTrashRemaining(now - (30L * day) + 10_000L, 30u, now))
         assertEquals("< 1 hour left", formatTrashRemaining(now - (31L * day), 30u, now))
+    }
+
+    @Test
+    fun formatRetentionDays_handlesNeverSingularAndPlural() {
+        assertEquals("Never", formatRetentionDays(0u))
+        assertEquals("1 day", formatRetentionDays(1u))
+        assertEquals("30 days", formatRetentionDays(30u))
     }
 }

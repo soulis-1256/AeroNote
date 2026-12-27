@@ -341,12 +341,19 @@ fun AeroNoteDialogs(
         }
 
         is ActiveDialog.ConfirmDelete -> {
+            val heading = formatDeleteNoteHeading(resolveDeleteTitle(state, dialog.noteId))
             AlertDialog(
                 onDismissRequest = onDismiss,
                 shape = RoundedCornerShape(28.dp),
-                title = { Text("Delete note?") },
+                title = {
+                    Text(
+                        text = heading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 text = {
-                    Text("This note will be moved to trash.")
+                    Text("This note will be moved to trash and removed from synced devices.")
                 },
                 confirmButton = {
                     Button(
@@ -367,12 +374,31 @@ fun AeroNoteDialogs(
 
         ActiveDialog.ConfirmBulkDelete -> {
             val count = state.bulkSelected.size
+            val heading = if (count == 1) {
+                state.bulkSelected.firstOrNull()
+                    ?.let { formatDeleteNoteHeading(resolveDeleteTitle(state, it)) }
+                    ?: "Delete note?"
+            } else {
+                "Delete $count notes?"
+            }
             AlertDialog(
                 onDismissRequest = onDismiss,
                 shape = RoundedCornerShape(28.dp),
-                title = { Text("Delete $count ${if (count == 1) "note" else "notes"}?") },
+                title = {
+                    Text(
+                        text = heading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 text = {
-                    Text("These notes will be moved to trash.")
+                    Text(
+                        if (count == 1) {
+                            "This note will be moved to trash and removed from synced devices."
+                        } else {
+                            "These $count notes will be moved to trash and removed from synced devices."
+                        }
+                    )
                 },
                 confirmButton = {
                     Button(
@@ -509,6 +535,19 @@ fun AeroNoteDialogs(
             )
         }
     }
+}
+
+private fun resolveDeleteTitle(state: AeroNoteUiState, noteId: String): String {
+    val raw = state.activeNote?.takeIf { it.id == noteId }?.title
+        ?: state.notes.find { it.id == noteId }?.title
+        ?: ""
+    return raw.trim().ifEmpty { "Untitled" }
+}
+
+private fun formatDeleteNoteHeading(title: String): String {
+    val trimmed = title.trim().ifEmpty { "Untitled" }
+    val display = if (trimmed.length > 22) "${trimmed.take(22).trimEnd()}…" else trimmed
+    return "Delete \"$display\"?"
 }
 
 @Composable

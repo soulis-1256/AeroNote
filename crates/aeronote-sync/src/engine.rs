@@ -634,6 +634,16 @@ impl LanSyncNode {
         ))
     }
 
+    fn classify_sync_stream_error(&self, target_peer_id: &PeerId, err: DomainError) -> DomainError {
+        if is_transport_disconnect(&err) {
+            debug!("sync stream to {target_peer_id} dropped mid-round: {err}");
+            self.mark_peer_unreachable(target_peer_id);
+            DomainError::PeerUnreachable("peer disconnected mid-sync".to_owned())
+        } else {
+            err
+        }
+    }
+
     /// Runs a full bidirectional manifest + parallel-stream delta sync with a paired peer.
     pub async fn sync_with_peer(
         &self,
@@ -700,7 +710,10 @@ impl LanSyncNode {
                 local_entries.iter().cloned().map(|e| (e.id, e)).collect();
 
             let (mut m_send, mut m_recv) = conn.open_bi().await.map_err(|e| {
-                DomainError::SyncFailure(format!("manifest stream open failed: {e}"))
+                self.classify_sync_stream_error(
+                    target_peer_id,
+                    DomainError::SyncFailure(format!("manifest stream open failed: {e}")),
+                )
             })?;
             let req = ManifestRequest {
                 protocol_version: SYNC_PROTOCOL_VERSION,
@@ -708,23 +721,13 @@ impl LanSyncNode {
                 device_kind: self.host.device_kind(),
                 entries: local_entries.iter().map(entry_to_manifest_item).collect(),
             };
-            write_frame(&mut m_send, &req).await?;
+            write_frame(&mut m_send, &req)
+                .await
+                .map_err(|err| self.classify_sync_stream_error(target_peer_id, err))?;
             let _ = m_send.finish();
-            let resp: ManifestResponse = read_frame(&mut m_recv).await.map_err(|err| {
-                let msg = err.to_string();
-                if msg.contains("connection lost")
-                    || msg.contains("early eof")
-                    || msg.contains("unexpected eof")
-                    || msg.contains("stopped")
-                {
-                    DomainError::SyncFailure(
-                        "peer closed the sync handshake - make sure AeroNote is updated on both devices and retry"
-                            .to_owned(),
-                    )
-                } else {
-                    err
-                }
-            })?;
+            let resp: ManifestResponse = read_frame(&mut m_recv)
+                .await
+                .map_err(|err| self.classify_sync_stream_error(target_peer_id, err))?;
             if resp.protocol_version != SYNC_PROTOCOL_VERSION {
                 conn.close(0u32.into(), b"protocol-mismatch");
                 return Err(DomainError::SyncFailure(format!(
@@ -817,7 +820,8 @@ impl LanSyncNode {
         }
         while let Some(joined) = fetch_set.join_next().await {
             let (id, mut item, maybe_bytes) = joined
-                .map_err(|e| DomainError::SyncFailure(format!("fetch task panicked: {e}")))??;
+                .map_err(|e| DomainError::SyncFailure(format!("fetch task panicked: {e}")))?
+                .map_err(|err| self.classify_sync_stream_error(target_peer_id, err))?;
             let _ = self.host.receive_hlc(item.hlc);
             if let Some(bytes) = maybe_bytes {
                 item.content_hash = *blake3::hash(&bytes).as_bytes();
@@ -1158,7 +1162,9 @@ impl LanSyncNode {
             });
         }
         while let Some(joined) = push_set.join_next().await {
-            joined.map_err(|e| DomainError::SyncFailure(format!("push task panicked: {e}")))??;
+            joined
+                .map_err(|e| DomainError::SyncFailure(format!("push task panicked: {e}")))?
+                .map_err(|err| self.classify_sync_stream_error(target_peer_id, err))?;
             summary.files_pushed += 1;
         }
 
@@ -1179,13 +1185,19 @@ impl LanSyncNode {
         }
 
         // Signal clean session close
-        let (mut d_send, mut d_recv) = conn
-            .open_bi()
+        let (mut d_send, mut d_recv) = conn.open_bi().await.map_err(|e| {
+            self.classify_sync_stream_error(
+                target_peer_id,
+                DomainError::SyncFailure(format!("done stream open: {e}")),
+            )
+        })?;
+        write_frame(&mut d_send, &SyncStreamCommand::Done)
             .await
-            .map_err(|e| DomainError::SyncFailure(format!("done stream open: {e}")))?;
-        write_frame(&mut d_send, &SyncStreamCommand::Done).await?;
+            .map_err(|err| self.classify_sync_stream_error(target_peer_id, err))?;
         let _ = d_send.finish();
-        let _: SyncStreamReply = read_frame(&mut d_recv).await?;
+        let _: SyncStreamReply = read_frame(&mut d_recv)
+            .await
+            .map_err(|err| self.classify_sync_stream_error(target_peer_id, err))?;
         conn.close(0u32.into(), b"sync-complete");
 
         self.host.mark_peer_synced(target_peer_id, Utc::now())?;
@@ -2006,6 +2018,24 @@ impl LanSyncNode {
     }
 }
 
+fn is_transport_disconnect(err: &DomainError) -> bool {
+    let DomainError::SyncFailure(msg) = err else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("connection lost")
+        || lower.contains("early eof")
+        || lower.contains("unexpected eof")
+        || lower.contains("stopped")
+        || lower.contains("connection closed")
+        || lower.contains("application closed")
+        || lower.contains("locally closed")
+        || lower.contains("reset by peer")
+        || lower.contains("broken pipe")
+        || lower.contains("timed out")
+        || lower.contains("stream open")
+}
+
 fn extract_connection_addrs(conn: &iroh::endpoint::Connection) -> Vec<SocketAddr> {
     let mut selected = Vec::new();
     let mut others = Vec::new();
@@ -2458,5 +2488,24 @@ enp9s0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0
         conn.close(0u32.into(), b"protocol-mismatch");
         client_ep.close().await;
         server.shutdown().await;
+    }
+
+    #[test]
+    fn mid_round_connection_drops_classify_as_transport_disconnects() {
+        assert!(is_transport_disconnect(&DomainError::SyncFailure(
+            "stream read length failed: connection lost".to_owned()
+        )));
+        assert!(is_transport_disconnect(&DomainError::SyncFailure(
+            "stream read payload failed: early eof".to_owned()
+        )));
+        assert!(is_transport_disconnect(&DomainError::SyncFailure(
+            "push stream open: connection closed".to_owned()
+        )));
+        assert!(!is_transport_disconnect(&DomainError::SyncFailure(
+            "incompatible sync protocol version: 2".to_owned()
+        )));
+        assert!(!is_transport_disconnect(&DomainError::SyncFailure(
+            "postcard decode error: unexpected tag".to_owned()
+        )));
     }
 }

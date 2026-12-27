@@ -63,7 +63,10 @@ class NotesWidget : AppWidgetProvider() {
                 if (note != null && item != null && matchesTask(task, note, item)) {
                     bridge.toggleChecklistItem(note.id, item.index)
                     notes = recent()
-                    if (bridge.getSettings().autoSyncWifi && !app.syncPaused) app.aeronoteSyncLater()
+                    val settings = bridge.getSettings()
+                    if (settings.autoSyncWifi && !app.syncPaused) {
+                        app.aeronoteSyncLater(hasRemoteAddresses = settings.remoteAddresses.isNotEmpty())
+                    }
                 }
             }
             for (id in ids) {

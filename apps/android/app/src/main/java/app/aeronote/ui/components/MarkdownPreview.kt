@@ -1,6 +1,11 @@
 package app.aeronote.ui.components
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -18,7 +23,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,10 +33,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Share
 import app.aeronote.ui.icons.ContentCopy
+import app.aeronote.ui.icons.FileDownload
 import app.aeronote.ui.icons.Image as ImageIcon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -64,12 +73,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import app.aeronote.ui.theme.DmMonoFamily
 import app.aeronote.ui.theme.LocalOrbitColors
 import app.aeronote.ui.theme.OrbitExtendedColors
+import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private sealed interface MdBlock {
@@ -200,7 +210,60 @@ private fun parseMarkdownImageLine(trimmed: String): Pair<String, String>? {
     return alt to target
 }
 
-private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 2048): ImageBitmap? {
+private class LoadedImageAttachment(
+    val bitmap: ImageBitmap,
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val formatLabel: String,
+    val extension: String,
+    val mimeType: String,
+)
+
+private fun detectImageFormat(path: String, bytes: ByteArray): Triple<String, String, String> {
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte()
+    ) {
+        return Triple("PNG", "png", "image/png")
+    }
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) {
+        return Triple("JPEG", "jpg", "image/jpeg")
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() &&
+        bytes[9] == 'E'.code.toByte()
+    ) {
+        return Triple("WebP", "webp", "image/webp")
+    }
+    if (bytes.size >= 6 &&
+        bytes[0] == 'G'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte()
+    ) {
+        return Triple("GIF", "gif", "image/gif")
+    }
+    return when (path.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg" -> Triple("JPEG", "jpg", "image/jpeg")
+        "webp" -> Triple("WebP", "webp", "image/webp")
+        "gif" -> Triple("GIF", "gif", "image/gif")
+        else -> Triple("PNG", "png", "image/png")
+    }
+}
+
+private fun decodeImageAttachment(
+    path: String,
+    bytes: ByteArray,
+    maxDim: Int = 2048,
+): LoadedImageAttachment? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -209,7 +272,72 @@ private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 2048): ImageBitma
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() ?: return null
+    val (label, ext, mime) = detectImageFormat(path, bytes)
+    return LoadedImageAttachment(
+        bitmap = bmp,
+        bytes = bytes,
+        width = bounds.outWidth,
+        height = bounds.outHeight,
+        formatLabel = label,
+        extension = ext,
+        mimeType = mime,
+    )
+}
+
+private fun meaningfulImageCaption(alt: String): String? {
+    val trimmed = alt.trim()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase()
+    if (lower in setOf("image", "img", "photo", "picture", "pasted image", "screenshot")) {
+        return null
+    }
+    val autoPrefixes = listOf(
+        "pasted-", "pasted_", "img_", "img-", "pxl_",
+        "screenshot_", "screenshot-", "uploaded_media_", "image-", "image_",
+    )
+    if (autoPrefixes.any { lower.startsWith(it) }) return null
+    if (listOf(".png", ".jpg", ".jpeg", ".webp", ".gif").any { lower.endsWith(it) }) return null
+    return trimmed
+}
+
+private fun formatByteSize(bytes: Int): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> {
+        val tenths = (bytes.toLong() * 10L + 524_288L) / (1024L * 1024L)
+        "${tenths / 10}.${tenths % 10} MB"
+    }
+}
+
+private fun sanitizeImageExportName(alt: String, ext: String): String {
+    val stem = buildString {
+        for (ch in alt.trim()) {
+            when {
+                ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.' -> append(ch)
+                ch.isWhitespace() && isNotEmpty() && last() != '-' -> append('-')
+            }
+        }
+    }.trim('.', '-')
+    val cleanExt = ext.trimStart('.').lowercase().ifEmpty { "png" }
+    if (stem.isEmpty()) return "image.$cleanExt"
+    return if (stem.lowercase().endsWith(".$cleanExt")) stem else "$stem.$cleanExt"
+}
+
+private fun writeSharedAttachmentUri(
+    context: Context,
+    bytes: ByteArray,
+    alt: String,
+    extension: String,
+): android.net.Uri {
+    val exportName = sanitizeImageExportName(alt, extension)
+    val folder = File(context.cacheDir, "shared").apply { mkdirs() }
+    folder.listFiles()
+        ?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000L }
+        ?.forEach { it.delete() }
+    val tmp = File.createTempFile("img-", ".$extension", folder)
+    tmp.writeBytes(bytes)
+    return FileProvider.getUriForFile(context, context.packageName + ".files", tmp, exportName)
 }
 
 @Composable
@@ -225,7 +353,31 @@ fun MarkdownPreview(
     val blocks = remember(body) { parseMarkdownBlocks(body) }
     val colors = MaterialTheme.colorScheme
     val orbit = LocalOrbitColors.current
-    var zoomedImage by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingSaveBytes by remember { mutableStateOf<ByteArray?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/*")
+    ) { uri ->
+        val bytes = pendingSaveBytes
+        pendingSaveBytes = null
+        if (uri != null && bytes != null) {
+            scope.launch(Dispatchers.IO) {
+                val ok = runCatching {
+                    checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
+                        out.write(bytes)
+                    }
+                }.isSuccess
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (ok) "Saved image" else "Couldn't save image",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
 
     if (blocks.isEmpty()) {
         if (readOnly) return
@@ -238,336 +390,400 @@ fun MarkdownPreview(
         return
     }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        blocks.forEach { block ->
-            when (block) {
-                MdBlock.Blank -> Spacer(Modifier.height(9.dp))
-                is MdBlock.Heading -> {
-                    val style = when (block.level) {
-                        1 -> MaterialTheme.typography.headlineMedium
-                        2 -> MaterialTheme.typography.titleLarge
-                        else -> MaterialTheme.typography.titleMedium
-                    }
-                    Text(
-                        text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
-                        style = style,
-                        color = colors.onSurface,
-                        modifier = Modifier.padding(top = if (block.level <= 2) 10.dp else 6.dp, bottom = 2.dp),
-                    )
-                }
-
-                is MdBlock.Paragraph -> {
-                    Text(
-                        text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
-                        color = colors.onSurface,
-                    )
-                }
-
-                is MdBlock.Bullet -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                    ) {
+    SelectionContainer(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            blocks.forEach { block ->
+                when (block) {
+                    MdBlock.Blank -> Spacer(Modifier.height(9.dp))
+                    is MdBlock.Heading -> {
+                        val style = when (block.level) {
+                            1 -> MaterialTheme.typography.headlineMedium
+                            2 -> MaterialTheme.typography.titleLarge
+                            else -> MaterialTheme.typography.titleMedium
+                        }
                         Text(
-                            text = "•",
-                            color = colors.primary,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                            modifier = Modifier.padding(start = 6.dp, end = 12.dp),
+                            text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                            style = style,
+                            color = colors.onSurface,
+                            modifier = Modifier.padding(top = if (block.level <= 2) 10.dp else 6.dp, bottom = 2.dp),
                         )
+                    }
+
+                    is MdBlock.Paragraph -> {
                         Text(
                             text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
                             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
                             color = colors.onSurface,
-                            modifier = Modifier.weight(1f),
                         )
                     }
-                }
 
-                is MdBlock.OrderedItem -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Text(
-                            text = "${block.number}.",
-                            color = colors.primary,
-                            fontFamily = DmMonoFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.5.sp,
-                            lineHeight = 25.sp,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier
-                                .widthIn(min = 26.dp)
-                                .padding(end = 10.dp),
-                        )
-                        Text(
-                            text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
-                            color = colors.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                is MdBlock.Checklist -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .then(
-                                if (readOnly) Modifier else Modifier.clickable { onToggleChecklist(block.index) }
+                    is MdBlock.Bullet -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            DisableSelection {
+                                Text(
+                                    text = "•",
+                                    color = colors.primary,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.padding(start = 6.dp, end = 12.dp),
+                                )
+                            }
+                            Text(
+                                text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
                             )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        val boxBg by animateColorAsState(
-                            targetValue = if (block.checked) colors.primary else Color.Transparent,
-                            animationSpec = tween(160),
-                            label = "chkBg${block.index}",
-                        )
-                        val boxBorder by animateColorAsState(
-                            targetValue = if (block.checked) colors.primary else colors.onSurfaceVariant,
-                            animationSpec = tween(160),
-                            label = "chkBorder${block.index}",
-                        )
-                        val boxRadius by animateDpAsState(
-                            targetValue = if (block.checked) 9.dp else 6.dp,
-                            animationSpec = spring(dampingRatio = 0.7f, stiffness = 550f),
-                            label = "chkRadius${block.index}",
-                        )
-                        // 40dp touch-friendly wrapper around crisp 22dp rounded checkbox (.android .todoBox)
-                        Box(
+                        }
+                    }
+
+                    is MdBlock.OrderedItem -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            DisableSelection {
+                                Text(
+                                    text = "${block.number}.",
+                                    color = colors.primary,
+                                    fontFamily = DmMonoFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 25.sp,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        .widthIn(min = 26.dp)
+                                        .padding(end = 10.dp),
+                                )
+                            }
+                            Text(
+                                text = buildInlineMarkdown(block.text, colors.onSurface, colors.primary, colors.primaryContainer),
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    is MdBlock.Checklist -> {
+                        Row(
                             modifier = Modifier
-                                .size(32.dp)
-                                .padding(top = 2.dp),
-                            contentAlignment = Alignment.CenterStart,
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            val boxBg by animateColorAsState(
+                                targetValue = if (block.checked) colors.primary else Color.Transparent,
+                                animationSpec = tween(160),
+                                label = "chkBg${block.index}",
+                            )
+                            val boxBorder by animateColorAsState(
+                                targetValue = if (block.checked) colors.primary else colors.onSurfaceVariant,
+                                animationSpec = tween(160),
+                                label = "chkBorder${block.index}",
+                            )
+                            val boxRadius by animateDpAsState(
+                                targetValue = if (block.checked) 9.dp else 6.dp,
+                                animationSpec = spring(dampingRatio = 0.7f, stiffness = 550f),
+                                label = "chkRadius${block.index}",
+                            )
+                            // Toggle strictly on the generous 40dp checkbox target so long-pressing
+                            // checklist text selects cleanly without accidentally toggling the task.
+                            DisableSelection {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .then(
+                                            if (readOnly) Modifier else Modifier.clickable { onToggleChecklist(block.index) }
+                                        ),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 2.dp)
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(boxRadius))
+                                            .background(boxBg)
+                                            .border(
+                                                width = 2.dp,
+                                                color = boxBorder,
+                                                shape = RoundedCornerShape(boxRadius),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (block.checked) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Checked",
+                                                tint = colors.onPrimary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            val labelColor = if (block.checked) colors.onSurfaceVariant else colors.onSurface
+                            Text(
+                                text = buildInlineMarkdown(
+                                    block.text,
+                                    labelColor,
+                                    colors.primary,
+                                    colors.primaryContainer,
+                                    strikeAll = block.checked,
+                                ),
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                                color = labelColor,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(top = 6.dp),
+                            )
+                        }
+                    }
+
+                    is MdBlock.Image -> {
+                        val isPrivate = block.path.trim().trimStart('.', '/').startsWith("private/")
+                        val attachment by produceState<LoadedImageAttachment?>(
+                            initialValue = null,
+                            key1 = block.path,
+                            key2 = vaultUnlocked,
+                        ) {
+                            value = withContext(Dispatchers.IO) {
+                                loadAttachmentBytes(block.path)?.let { decodeImageAttachment(block.path, it) }
+                            }
+                        }
+                        val loaded = attachment
+                        val caption = meaningfulImageCaption(block.alt)
+                        DisableSelection {
+                            if (loaded != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .then(
+                                            if (!isPrivate) {
+                                                Modifier.clickable {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            val uri = withContext(Dispatchers.IO) {
+                                                                writeSharedAttachmentUri(
+                                                                    context,
+                                                                    loaded.bytes,
+                                                                    block.alt,
+                                                                    loaded.extension,
+                                                                )
+                                                            }
+                                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                                setDataAndType(uri, loaded.mimeType)
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            context.startActivity(intent)
+                                                        }.onFailure {
+                                                            Toast.makeText(
+                                                                context,
+                                                                "No image viewer available",
+                                                                Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = colors.surfaceContainer,
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Image(
+                                            bitmap = loaded.bitmap,
+                                            contentDescription = caption ?: "Attached image",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 380.dp),
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                if (caption != null) {
+                                                    Text(
+                                                        text = caption,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${loaded.formatLabel} · ${loaded.width}×${loaded.height} · ${formatByteSize(loaded.bytes.size)}",
+                                                    fontFamily = DmMonoFamily,
+                                                    fontSize = 11.sp,
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    pendingSaveBytes = loaded.bytes
+                                                    saveLauncher.launch(
+                                                        sanitizeImageExportName(block.alt, loaded.extension)
+                                                    )
+                                                },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.FileDownload,
+                                                    contentDescription = "Save image",
+                                                    tint = colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                            if (!isPrivate) {
+                                                IconButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            runCatching {
+                                                                val uri = withContext(Dispatchers.IO) {
+                                                                    writeSharedAttachmentUri(
+                                                                        context,
+                                                                        loaded.bytes,
+                                                                        block.alt,
+                                                                        loaded.extension,
+                                                                    )
+                                                                }
+                                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                    type = loaded.mimeType
+                                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                }
+                                                                context.startActivity(
+                                                                    Intent.createChooser(intent, "Share image")
+                                                                )
+                                                            }.onFailure {
+                                                                Toast.makeText(
+                                                                    context,
+                                                                    "Couldn't share image",
+                                                                    Toast.LENGTH_SHORT,
+                                                                ).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(36.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Share,
+                                                        contentDescription = "Share image",
+                                                        tint = colors.onSurfaceVariant,
+                                                        modifier = Modifier.size(19.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                val reason = when {
+                                    block.path.startsWith("private/") && !vaultUnlocked -> "Unlock private notes to view image"
+                                    block.path.contains("://") -> "External image links are not loaded"
+                                    else -> "Image unavailable"
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.surfaceContainer,
+                                    border = BorderStroke(1.dp, colors.outlineVariant),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ImageIcon,
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = block.alt.ifBlank { block.path },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = reason,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    is MdBlock.Blockquote -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .padding(vertical = 4.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(boxRadius))
-                                    .background(boxBg)
-                                    .border(
-                                        width = 2.dp,
-                                        color = boxBorder,
-                                        shape = RoundedCornerShape(boxRadius),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (block.checked) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Checked",
-                                        tint = colors.onPrimary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val labelColor = if (block.checked) colors.onSurfaceVariant else colors.onSurface
-                        Text(
-                            text = buildInlineMarkdown(
-                                block.text,
-                                labelColor,
-                                colors.primary,
-                                colors.primaryContainer,
-                                strikeAll = block.checked,
-                            ),
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
-                            color = labelColor,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(top = 3.dp),
-                        )
-                    }
-                }
-
-                is MdBlock.Image -> {
-                    val bitmap by produceState<ImageBitmap?>(
-                        initialValue = null,
-                        key1 = block.path,
-                        key2 = vaultUnlocked,
-                    ) {
-                        value = withContext(Dispatchers.IO) {
-                            loadAttachmentBytes(block.path)?.let { decodeScaledBitmap(it) }
-                        }
-                    }
-                    val loaded = bitmap
-                    if (loaded != null) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { zoomedImage = block.alt to loaded },
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceContainer,
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Image(
-                                    bitmap = loaded,
-                                    contentDescription = block.alt.ifBlank { "Attached image" },
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 320.dp),
-                                )
-                                if (block.alt.isNotBlank()) {
-                                    HorizontalDivider(color = colors.outlineVariant)
-                                    Text(
-                                        text = block.alt,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        val reason = when {
-                            block.path.startsWith("private/") && !vaultUnlocked -> "Unlock private notes to view image"
-                            block.path.contains("://") -> "External image links are not loaded"
-                            else -> "Image unavailable"
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceContainer,
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Row(
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(colors.primary),
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = buildInlineMarkdown(
+                                    block.text,
+                                    colors.onSurfaceVariant,
+                                    colors.primary,
+                                    colors.primaryContainer,
+                                ),
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontStyle = FontStyle.Italic,
+                                    lineHeight = 24.sp,
+                                ),
+                                color = colors.onSurfaceVariant,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ImageIcon,
-                                    contentDescription = null,
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = block.alt.ifBlank { block.path },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = reason,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                is MdBlock.Blockquote -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(vertical = 4.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(colors.primary),
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = buildInlineMarkdown(
-                                block.text,
-                                colors.onSurfaceVariant,
-                                colors.primary,
-                                colors.primaryContainer,
-                            ),
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontStyle = FontStyle.Italic,
-                                lineHeight = 24.sp,
-                            ),
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 2.dp),
-                        )
-                    }
-                }
-
-                is MdBlock.CodeBlock -> {
-                    CodeBlockCard(
-                        language = block.language.ifBlank { "code" },
-                        code = block.code,
-                        orbit = orbit,
-                        onCopy = { onCopyCode(block.code) },
-                    )
-                }
-            }
-        }
-    }
-
-    zoomedImage?.let { (alt, bmp) ->
-        Dialog(
-            onDismissRequest = { zoomedImage = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth(0.94f)
-                    .padding(vertical = 24.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = alt.ifBlank { "Image" },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        )
-                        IconButton(onClick = { zoomedImage = null }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close image preview",
-                                tint = colors.onSurfaceVariant,
+                                    .weight(1f)
+                                    .padding(vertical = 2.dp),
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = alt.ifBlank { "Attached image" },
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 540.dp)
-                            .clip(RoundedCornerShape(14.dp)),
-                    )
+
+                    is MdBlock.CodeBlock -> {
+                        CodeBlockCard(
+                            language = block.language.ifBlank { "code" },
+                            code = block.code,
+                            orbit = orbit,
+                            onCopy = { onCopyCode(block.code) },
+                        )
+                    }
                 }
             }
         }
@@ -593,27 +809,29 @@ private fun CodeBlockCard(
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .padding(start = 16.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = language,
-                    fontFamily = DmMonoFamily,
-                    fontSize = 12.sp,
-                    color = colors.onSurfaceVariant,
-                )
-                IconButton(onClick = onCopy) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy code",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+            DisableSelection {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(start = 16.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = language,
+                        fontFamily = DmMonoFamily,
+                        fontSize = 12.sp,
+                        color = colors.onSurfaceVariant,
                     )
+                    IconButton(onClick = onCopy) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy code",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)

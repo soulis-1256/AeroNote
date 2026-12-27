@@ -2,10 +2,11 @@ use std::rc::Rc;
 
 use aeronote_domain::{Note, NoteSummary};
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
+    AnimationExt, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::{Editor, EditorState, GutterStyle, Input, InputEvent, InputState};
@@ -33,12 +34,14 @@ use crate::views::tooltip::{
     OrbitTooltipExt as _, TooltipSide, dismiss_window_tooltip, render_orbit_tooltip,
 };
 use crate::views::{
-    ModalInputs, active_formats_for_editor, apply_format_action, create_markdown_editor,
-    empty_notes, handle_dropped_paths, handle_editor_paste, icon_btn_tip, icon_btn_tip_side,
-    install_editor_keystroke_interceptor, orbit_icon, orbit_mark, pick_and_attach_images,
-    render_bulk_bar, render_editor_tag_chip, render_inline_conflict_preview,
-    render_markdown_preview, render_mode_toggle, render_resize_handles,
-    render_resolve_conflict_bar, render_studio_collection_tabs, render_toast,
+    ModalInputs, active_formats_for_editor, apply_format_action, bind_editor_context_menu,
+    bind_input_context_menu, clear_preview_selection, create_markdown_editor, empty_notes,
+    handle_dropped_paths, handle_editor_paste, has_preview_selection, icon_btn_tip,
+    icon_btn_tip_side, install_editor_keystroke_interceptor, orbit_icon, orbit_mark,
+    pick_and_attach_images, preview_selected_text, px_to_i16, render_bulk_bar,
+    render_editor_tag_chip, render_inline_conflict_preview, render_markdown_preview,
+    render_mode_toggle, render_resize_handles, render_resolve_conflict_bar,
+    render_selectable_preview_title, render_studio_collection_tabs, render_toast,
     sync_smooth_caret_theme, update_editor_theme,
 };
 use crate::windows::WindowController;
@@ -362,8 +365,11 @@ impl StudioView {
             let switched_note = note_id != self.synced_note_id;
             self.synced_note_id = note_id;
             self.synced_revision = rev;
-            if switched_note && let Some(idx) = selected_idx {
-                self.shelf_scroll.scroll_to_item(idx);
+            if switched_note {
+                clear_preview_selection(window, cx);
+                if let Some(idx) = selected_idx {
+                    self.shelf_scroll.scroll_to_item(idx);
+                }
             }
             let (title, body) = title_body.unwrap_or_default();
             self.title_input.update(cx, |st, cx| {
@@ -471,6 +477,28 @@ impl StudioView {
 
         if ctrl {
             match key {
+                "a" if self.store.read(cx).multi_mode
+                    && !self
+                        .search_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    && !self
+                        .title_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    && !self
+                        .body_editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window) =>
+                {
+                    self.store.update(cx, AppStore::bulk_select_all);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 "n" => {
                     self.store
                         .update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
@@ -502,11 +530,22 @@ impl StudioView {
                     cx.stop_propagation();
                     return;
                 }
+                "s" => {
+                    self.store.update(cx, AppStore::handle_manual_save_shortcut);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 _ => {}
             }
         }
 
         if key == "escape" {
+            if has_preview_selection(window, cx) {
+                clear_preview_selection(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             let search_focused = self
                 .search_input
                 .read(cx)
@@ -665,14 +704,14 @@ impl StudioView {
         let lock_h = 45.0 + 21.0 * lock_t;
         let lock_w = 45.0 + 5.0 * lock_t;
         let lock_radius = px(22.5 - 8.5 * lock_t);
-        let lock_bg = vault_unlocked.then_some(theme.accent);
+        let lock_bg = vault_unlocked.then_some(theme.vault_accent);
         let lock_ink = if vault_unlocked {
-            theme.on_accent
+            theme.vault_on_accent
         } else {
             theme.ink
         };
         let lock_hover = if vault_unlocked {
-            theme.accent_hover
+            theme.vault_accent_hover
         } else {
             rail_hover
         };
@@ -783,7 +822,7 @@ impl StudioView {
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
-            .child(orbit_mark(34.0, theme.accent))
+            .child(orbit_mark(34.0, theme))
             .child(nav_col)
             .child(div().flex_1())
             .child(vault_btn)
@@ -897,6 +936,7 @@ impl StudioView {
                 id: ElementId::from("studio-search"),
                 debug_selector: Some("studio-search-pill"),
                 input: self.search_input.clone(),
+                store: self.store.clone(),
                 height: 38.0,
                 pad_x: 12.0,
                 icon_size: 16.0,
@@ -1274,13 +1314,12 @@ impl StudioView {
                 .flex_col()
                 .justify_between()
                 .cursor_pointer()
-                .on_click(move |_, _, cx| {
+                .on_click(move |ev, _, cx| {
+                    let mods = ev.modifiers();
+                    let ctrl = mods.control || mods.platform;
+                    let shift = mods.shift;
                     store_click.update(cx, |s, cx| {
-                        if multi_mode {
-                            s.toggle_bulk_select(note_id, cx);
-                        } else {
-                            s.select_note(note_id, false, cx);
-                        }
+                        s.handle_note_card_click(note_id, ctrl, shift, false, cx);
                     });
                 })
                 .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
@@ -1487,10 +1526,10 @@ impl StudioView {
                 selected: is_pinned,
                 idle_bg: None,
                 hover_bg: theme.hover,
-                active_bg: theme.select,
-                active_hover_bg: mix_hsla(theme.select, theme.accent, 0.14),
+                active_bg: theme.pin_bg,
+                active_hover_bg: mix_hsla(theme.pin_bg, theme.pin_accent, 0.16),
                 idle_fg: theme.ink,
-                active_fg: theme.accent,
+                active_fg: theme.pin_accent,
                 badge: None,
                 on_click: Rc::new(move |_, _, cx| {
                     store_pin.update(cx, |s, cx| s.toggle_pin(note_id, cx));
@@ -1816,17 +1855,21 @@ impl StudioView {
                 })
                 .flex_none()
                 .child(gpui::Styled::h(
-                    Input::new(&self.title_input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .px_0()
-                        .py_0()
-                        .line_height(px(48.0))
-                        .font_family(FONT_DISPLAY)
-                        .text_size(px(36.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.ink),
+                    bind_input_context_menu(
+                        Input::new(&self.title_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .px_0()
+                            .py_0()
+                            .line_height(px(48.0))
+                            .font_family(FONT_DISPLAY)
+                            .text_size(px(36.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.ink),
+                        &self.title_input,
+                        &self.store,
+                    ),
                     px(58.0),
                 ))
         });
@@ -1980,7 +2023,7 @@ impl StudioView {
                     .on_drop::<ExternalPaths>(move |paths, window, cx| {
                         handle_dropped_paths(paths, &drop_editor, &drop_store, window, cx);
                     })
-                    .child(
+                    .child(bind_editor_context_menu(
                         Editor::new(&self.body_editor)
                             .with_size(gpui_component::Size::XSmall)
                             .gutter_style(GutterStyle::default().with_gap(px(0.0)))
@@ -1995,7 +2038,9 @@ impl StudioView {
                             .on_paste(move |item, window, cx| {
                                 handle_editor_paste(item, &paste_editor, &paste_store, window, cx)
                             }),
-                    )
+                        &self.body_editor,
+                        &self.store,
+                    ))
                     .child(TypingMotion {
                         editor: self.body_editor.clone(),
                         note_id: note.id(),
@@ -2024,7 +2069,12 @@ impl StudioView {
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(px(46.0))
                 .text_color(theme.ink)
-                .child(display_title);
+                .cursor(CursorStyle::IBeam)
+                .child(render_selectable_preview_title(
+                    note_id,
+                    display_title,
+                    theme,
+                ));
 
             let reading_content = if mode == EditorViewMode::ResolveConflict
                 && let Some(ref conflict_state) = inline_conflict
@@ -2042,6 +2092,7 @@ impl StudioView {
                 render_markdown_preview(note_id, &note.body, theme, false, &self.store, cx)
             };
 
+            let store_preview_ctx = self.store.clone();
             div()
                 .id("studio-body-scroll")
                 .debug_selector(|| "studio-body-scroll".to_owned())
@@ -2051,6 +2102,16 @@ impl StudioView {
                 .overflow_y_scroll()
                 .pr(px(16.0))
                 .pb(px(28.0))
+                .when(mode == EditorViewMode::Preview, |el| {
+                    el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                        cx.stop_propagation();
+                        let pos = (px_to_i16(ev.position.x), px_to_i16(ev.position.y));
+                        let selected = preview_selected_text(window, cx);
+                        store_preview_ctx.update(cx, |s, cx| {
+                            s.open_preview_context_menu(pos, selected, None, cx);
+                        });
+                    })
+                })
                 .child(preview_title)
                 .child(reading_content)
                 .map(|pane| SmoothScroll::new(pane, theme))
@@ -2376,14 +2437,6 @@ fn build_studio_new_note_spec(
             },
         ],
     }
-}
-
-fn px_to_i16(p: Pixels) -> i16 {
-    #[allow(clippy::cast_possible_truncation)]
-    let v = f32::from(p)
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-    v
 }
 
 fn inspector_caption(label: &str, theme: &OrbitTheme) -> AnyElement {

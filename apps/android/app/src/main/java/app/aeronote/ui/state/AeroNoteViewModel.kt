@@ -143,6 +143,7 @@ data class AeroNoteUiState(
     val settings: FfiSettings? = null,
     val androidPrefs: AndroidPreferences = AndroidPreferences(),
     val biometricHardwareAvailable: Boolean = false,
+    val batteryUnrestricted: Boolean = false,
     val dialog: ActiveDialog? = null,
     val toastMessage: String? = null,
 ) {
@@ -174,6 +175,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     private val _state = MutableStateFlow(
         AeroNoteUiState(
             biometricHardwareAvailable = BiometricVaultHelper.isBiometricAvailable(application),
+            batteryUnrestricted = (application as AeroNoteApplication).isIgnoringBatteryOptimizations(),
         )
     )
     val state: StateFlow<AeroNoteUiState> = _state.asStateFlow()
@@ -227,8 +229,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         reloadAllSuspend()
         _state.update { it.copy(loading = false) }
 
-        val autoSync = _state.value.settings?.autoSyncWifi == true
-        app.schedulePeriodicSync(autoSync && !app.syncPaused)
+        val settings = _state.value.settings
+        val autoSync = settings?.autoSyncWifi == true
+        val hasRemote = settings?.remoteAddresses?.isNotEmpty() == true
+        val hasPaired = _state.value.peers.any { it.paired }
+        app.schedulePeriodicSync(autoSync && hasPaired && !app.syncPaused, hasRemote)
         if (autoSync && isForeground && !app.syncPaused) {
             viewModelScope.launch {
                 startLanSyncInternal(silent = true)
@@ -303,7 +308,13 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         val b = bridge ?: return
         if (foreground) {
             val available = BiometricVaultHelper.isBiometricAvailable(app)
-            _state.update { it.copy(biometricHardwareAvailable = available) }
+            val unrestricted = app.isIgnoringBatteryOptimizations()
+            _state.update {
+                it.copy(
+                    biometricHardwareAvailable = available,
+                    batteryUnrestricted = unrestricted,
+                )
+            }
             if (_state.value.settings?.autoSyncWifi == true || _state.value.syncRunning) {
                 if (!app.syncPaused) app.multicastController.acquire()
                 if (_state.value.settings?.autoSyncWifi == true && !app.syncPaused) {
@@ -316,10 +327,20 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             app.multicastController.release()
             viewModelScope.launch(Dispatchers.IO) {
                 flushPendingEdits()
-                scheduleDebouncedAutoSync()
                 val active = _state.value.activeNote
                 if (active != null && active.id != DRAFT_NOTE_ID && !active.isPrivate && active.title.isNotBlank()) {
                     runCatching { b.renameIfUntitled(active.id) }
+                }
+                val canBackgroundSync =
+                    !app.syncPaused &&
+                        _state.value.settings?.autoSyncWifi == true &&
+                        _state.value.peers.any { it.paired }
+                if (canBackgroundSync) {
+                    scheduleDebouncedAutoSync()
+                } else if (!app.foreground) {
+                    app.syncMutex.withLock {
+                        if (!app.foreground) b.stopLanSync()
+                    }
                 }
             }
         }
@@ -1961,7 +1982,12 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleLanSync(enable: Boolean) {
         app.syncPaused = !enable
-        app.schedulePeriodicSync(enable && _state.value.settings?.autoSyncWifi == true)
+        val settings = _state.value.settings
+        val hasPaired = _state.value.peers.any { it.paired }
+        app.schedulePeriodicSync(
+            enabled = enable && settings?.autoSyncWifi == true && hasPaired,
+            hasRemoteAddresses = settings?.remoteAddresses?.isNotEmpty() == true,
+        )
         viewModelScope.launch {
             if (enable) {
                 startLanSyncInternal(silent = false)
@@ -2090,6 +2116,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     reloadSyncAndConflicts()
+                    val st = _state.value
+                    app.schedulePeriodicSync(
+                        enabled = st.settings?.autoSyncWifi == true && !app.syncPaused,
+                        hasRemoteAddresses = st.settings?.remoteAddresses?.isNotEmpty() == true,
+                    )
                     showToast("Paired with ${peer.name}")
                     syncWithPeer(peer.id)
                 }
@@ -2131,6 +2162,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     reloadSyncAndConflicts()
+                    val st = _state.value
+                    app.schedulePeriodicSync(
+                        enabled = st.settings?.autoSyncWifi == true && !app.syncPaused,
+                        hasRemoteAddresses = st.settings?.remoteAddresses?.isNotEmpty() == true,
+                    )
                     showToast("Paired with ${peer.name}")
                     syncWithPeer(peer.id)
                 }
@@ -2168,7 +2204,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     val msg = err.friendlyMessage("Couldn't sync")
                     Log.w("AeroNoteSync", "syncWithPeer failed: $msg", err)
                     reloadSyncAndConflicts()
-                    val toast = if (msg.endsWith("is offline") || msg.endsWith("is unreachable")) {
+                    val toast = if (
+                        msg.endsWith("is offline") ||
+                        msg.endsWith("is unreachable") ||
+                        msg.endsWith("disconnected before sync finished")
+                    ) {
                         msg
                     } else {
                         "Couldn't sync: $msg"
@@ -2211,7 +2251,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     val msg = err.friendlyMessage("No paired devices reachable")
                     Log.w("AeroNoteSync", "syncAllPeers failed: $msg", err)
                     reloadSyncAndConflicts()
-                    val toast = if (msg.endsWith("is offline") || msg.endsWith("is unreachable")) {
+                    val toast = if (
+                        msg.endsWith("is offline") ||
+                        msg.endsWith("is unreachable") ||
+                        msg.endsWith("disconnected before sync finished")
+                    ) {
                         "No paired devices reachable"
                     } else {
                         "Couldn't sync: $msg"
@@ -2226,6 +2270,12 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { b.unpairPeer(peerId) }
             reloadSyncAndConflicts()
+            val st = _state.value
+            val hasPaired = st.peers.any { it.paired }
+            app.schedulePeriodicSync(
+                enabled = st.settings?.autoSyncWifi == true && hasPaired && !app.syncPaused,
+                hasRemoteAddresses = st.settings?.remoteAddresses?.isNotEmpty() == true,
+            )
             showToast("Device unpaired")
         }
     }
@@ -2314,8 +2364,9 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
 
     private fun scheduleDebouncedAutoSync() {
         // Live transfers are coordinated by Rust. WorkManager covers process suspension.
-        if (!app.syncPaused && _state.value.settings?.autoSyncWifi == true && _state.value.peers.any { it.paired }) {
-            app.aeronoteSyncLater()
+        val settings = _state.value.settings
+        if (!app.syncPaused && settings?.autoSyncWifi == true && _state.value.peers.any { it.paired }) {
+            app.aeronoteSyncLater(hasRemoteAddresses = settings.remoteAddresses.isNotEmpty())
         }
     }
 
@@ -2329,6 +2380,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                 _state.update { cur ->
                     cur.copy(settings = preferences, trash = items.filter { !it.`private` || cur.vaultStatus.unlocked })
                 }
+                val hasPaired = _state.value.peers.any { it.paired }
+                app.schedulePeriodicSync(
+                    enabled = preferences.autoSyncWifi && hasPaired && !app.syncPaused,
+                    hasRemoteAddresses = preferences.remoteAddresses.isNotEmpty(),
+                )
             }.onFailure { showToast(it.friendlyMessage()) }
         }
     }
@@ -2336,6 +2392,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     fun setPreviewDefault(value: Boolean) = changePreferences { it.setPreviewOnOpen(value) }
     fun setRemote(id: String, route: String) = changePreferences { it.setRemoteAddress(id, route) }
     fun setRetention(value: UInt) = changePreferences { it.setTrashDays(value) }
+    fun setAttachmentCleanupDays(value: UInt) = changePreferences { it.setAttachmentCleanupDays(value) }
     fun refreshTrash() = changePreferences { }
     fun restoreTrash(key: String) = changePreferences { it.restoreTrash(key) }
     fun purgeTrash(keys: List<String>) = changePreferences { b -> keys.forEach { b.purgeTrash(it) } }
@@ -2383,7 +2440,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { updated ->
                     _state.update { it.copy(settings = updated) }
                     if (enabled) app.syncPaused = false
-                    app.schedulePeriodicSync(enabled)
+                    val hasPaired = _state.value.peers.any { it.paired }
+                    app.schedulePeriodicSync(
+                        enabled = enabled && hasPaired,
+                        hasRemoteAddresses = updated.remoteAddresses.isNotEmpty(),
+                    )
                     if (enabled) startLanSyncInternal(silent = true)
                 }
         }

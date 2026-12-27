@@ -3,15 +3,15 @@ use std::{cell::Cell, collections::HashMap, f32::consts::TAU, rc::Rc, time::Dura
 use aeronote_domain::{DeviceKind, PeerId, SyncState};
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Bounds, Div, Entity, FontWeight,
-    InteractiveElement, IntoElement, LineCap, LineJoin, MouseButton, ObjectFit, ParentElement,
-    PathBuilder, PathStyle, Pixels, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, Window, anchored, canvas, div,
-    img, point, prelude::FluentBuilder as _, px, relative,
+    InteractiveElement, IntoElement, LineCap, LineJoin, MouseButton, ParentElement, PathBuilder,
+    PathStyle, Pixels, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement,
+    StrokeOptions, Styled, Window, anchored, canvas, div, point, prelude::FluentBuilder as _, px,
 };
+use gpui_base::ElementExt as _;
 
 use crate::store::{
-    ActiveDialog, AppStore, SettingsPickerKind, VaultGateMode, format_relative_time,
-    format_trash_remaining,
+    ActiveDialog, AppStore, EditorViewMode, SettingsPickerKind, VaultGateMode,
+    format_relative_time, format_trash_remaining,
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::morph_button::{
@@ -22,7 +22,7 @@ use crate::views::motion::{SmoothScroll, Transition, entrance};
 use crate::views::tooltip::OrbitTooltipExt as _;
 use crate::views::{
     ModalInputs, icon_btn, icon_btn_tip, menu_chevron, orbit_icon, orbit_switch,
-    orbit_switch_disabled, orbit_text_field, pill_btn, render_qr_matrix,
+    orbit_switch_disabled, orbit_text_field, pill_btn, render_qr_matrix, select_all_preview_text,
 };
 
 /// Four-digit PIN dialpad reused for Unlock, Setup, and 3-step Change PIN.
@@ -1619,7 +1619,16 @@ pub fn render_settings_panel(
 
     let st_trash = store.clone();
     let st_retention = store.clone();
+    let st_attachments = store.clone();
     let days = state.settings.trash_days;
+    let attachment_days = state.settings.attachment_cleanup_days;
+    let format_days = |n: u32| -> String {
+        match n {
+            0 => "Never".to_owned(),
+            1 => "1 day".to_owned(),
+            d => format!("{d} days"),
+        }
+    };
     let storage = expressive_group(
         vec![
             setting_row_responsive(
@@ -1653,21 +1662,40 @@ pub fn render_settings_panel(
             setting_row(
                 Some("clock"),
                 "Empty trash after",
-                "Removes older notes immediately.",
+                "Removes older trashed notes immediately.",
                 inputs.menus.retention.wrap(dropdown_picker_btn(
                     "retention",
                     state.dialog
                         == Some(ActiveDialog::SettingsPicker(SettingsPickerKind::Retention)),
-                    &if days == 0 {
-                        "Never".to_owned()
-                    } else {
-                        format!("{days} days")
-                    },
+                    &format_days(days),
                     theme,
                     move |_, _, cx| {
                         st_retention.update(cx, |s, cx| {
                             s.open_dialog(
                                 ActiveDialog::SettingsPicker(SettingsPickerKind::Retention),
+                                cx,
+                            );
+                        });
+                    },
+                )),
+                theme,
+            ),
+            setting_row(
+                Some("image"),
+                "Clean unused attachments after",
+                "Removes images no longer used by any note or trash.",
+                inputs.menus.attachments.wrap(dropdown_picker_btn(
+                    "attachments-retention",
+                    state.dialog
+                        == Some(ActiveDialog::SettingsPicker(
+                            SettingsPickerKind::Attachments,
+                        )),
+                    &format_days(attachment_days),
+                    theme,
+                    move |_, _, cx| {
+                        st_attachments.update(cx, |s, cx| {
+                            s.open_dialog(
+                                ActiveDialog::SettingsPicker(SettingsPickerKind::Attachments),
                                 cx,
                             );
                         });
@@ -1892,6 +1920,7 @@ pub fn render_settings_panel(
                                 None,
                                 36.0,
                                 theme,
+                                store,
                                 window,
                                 cx,
                             )),
@@ -1970,6 +1999,7 @@ pub(super) struct Dropdowns {
     pub(super) new_note: MenuAnchor,
     lock: MenuAnchor,
     retention: MenuAnchor,
+    attachments: MenuAnchor,
     peer_sync: HashMap<PeerId, MenuAnchor>,
     peer_sync_visible: Option<PeerId>,
     peer_sync_open: bool,
@@ -2031,6 +2061,9 @@ impl Dropdowns {
                 ActiveDialog::TagFilterMenu
                     | ActiveDialog::NoteMoreMenu(_)
                     | ActiveDialog::CardContextMenu { .. }
+                    | ActiveDialog::TextContextMenu { .. }
+                    | ActiveDialog::PreviewContextMenu { .. }
+                    | ActiveDialog::ImageContextMenu { .. }
                     | ActiveDialog::AddTag
                     | ActiveDialog::SettingsPicker(_)
             ) {
@@ -2355,43 +2388,56 @@ pub fn render_active_dialog(
                 (p, d, priv_note, state.note_has_conflict(note_id))
             };
 
-            let menu = dropdown_card(theme)
-                .w(px(214.0))
-                .when(has_conflict, |el| {
-                    el.child(dropdown_item(
-                        "card-ctx-resolve-conflict",
-                        "Resolve conflict",
-                        "warning",
-                        theme.warn,
-                        false,
-                        theme,
-                        move |_, _, cx| {
-                            store_resolve.update(cx, |s, cx| {
-                                s.enter_resolve_conflict(note_id, compact, cx);
-                            });
-                        },
-                    ))
-                    .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(theme.line))
-                })
-                .child(dropdown_item(
+            let mut groups: Vec<Vec<AnyElement>> = Vec::new();
+            if has_conflict {
+                groups.push(vec![expressive_menu_item(
+                    "card-ctx-resolve-conflict",
+                    "Resolve conflict",
+                    "warning",
+                    None,
+                    theme.warn,
+                    theme.warn_bg,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_resolve.update(cx, |s, cx| {
+                            s.enter_resolve_conflict(note_id, compact, cx);
+                        });
+                    },
+                )]);
+            }
+            groups.push(vec![
+                expressive_menu_item(
                     "card-ctx-toggle-pin",
                     if is_pinned { "Unpin note" } else { "Pin note" },
                     "pin",
-                    theme.ink,
-                    false,
+                    None,
+                    if is_pinned {
+                        theme.pin_accent
+                    } else {
+                        theme.ink
+                    },
+                    if is_pinned {
+                        theme.pin_bg
+                    } else {
+                        theme.select
+                    },
+                    true,
                     theme,
                     move |_, _, cx| {
                         store_pin.update(cx, |s, cx| {
                             s.toggle_pin(note_id, cx);
                         });
                     },
-                ))
-                .child(dropdown_item(
+                ),
+                expressive_menu_item(
                     "card-ctx-toggle-done",
                     if is_done { "Unarchive" } else { "Archive" },
                     if is_done { "restore" } else { "archive" },
+                    None,
                     theme.ink,
-                    false,
+                    theme.select,
+                    true,
                     theme,
                     move |_, _, cx| {
                         store_done.update(cx, |s, cx| {
@@ -2399,89 +2445,380 @@ pub fn render_active_dialog(
                             s.toggle_done(note_id, cx);
                         });
                     },
-                ))
-                .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(theme.line))
-                .child(dropdown_item(
-                    "card-ctx-copy",
+                ),
+            ]);
+            let mut transfer_group = vec![expressive_menu_item(
+                "card-ctx-copy",
+                "Copy note",
+                "copy",
+                None,
+                theme.ink,
+                theme.select,
+                true,
+                theme,
+                move |_, _, cx| {
+                    store_copy.update(cx, |s, cx| {
+                        s.close_dialog(cx);
+                        s.copy_note_by_id(note_id, cx);
+                    });
+                },
+            )];
+            if !is_private {
+                transfer_group.push(expressive_menu_item(
+                    "card-ctx-export",
+                    "Export note",
+                    "download",
+                    None,
+                    theme.ink,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_export.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.export_note_by_id(note_id, cx);
+                        });
+                    },
+                ));
+            }
+            groups.push(transfer_group);
+            groups.push(vec![expressive_menu_item(
+                "card-ctx-delete",
+                "Delete note",
+                "trash",
+                None,
+                theme.danger,
+                theme.danger_bg,
+                true,
+                theme,
+                move |_, _, cx| {
+                    store_del.update(cx, |s, cx| {
+                        s.open_dialog(ActiveDialog::ConfirmDelete(note_id), cx);
+                    });
+                },
+            )]);
+
+            let menu = expressive_menu_stack(groups, 224.0, theme);
+            return Some(cursor_context_menu_backdrop(
+                store.clone(),
+                menu,
+                pos,
+                progress,
+                active.is_some(),
+                false,
+            ));
+        }
+        ActiveDialog::TextContextMenu {
+            pos,
+            has_selection,
+            has_text,
+            is_editor,
+        } => {
+            let store_cut = store.clone();
+            let store_copy = store.clone();
+            let store_paste = store.clone();
+            let store_all = store.clone();
+            let store_preview = store.clone();
+
+            let mut groups = vec![
+                vec![
+                    expressive_menu_item(
+                        "txt-ctx-cut",
+                        "Cut",
+                        "scissors",
+                        Some("Ctrl+X"),
+                        theme.ink,
+                        theme.select,
+                        has_selection,
+                        theme,
+                        move |_, window, cx| {
+                            let focus = store_cut.read(cx).text_menu_focus.clone();
+                            store_cut.update(cx, AppStore::close_dialog);
+                            if let Some(handle) = focus {
+                                if !handle.is_focused(window) {
+                                    handle.focus(window, cx);
+                                }
+                                handle.dispatch_action(&gpui_component::input::Cut, window, cx);
+                            }
+                        },
+                    ),
+                    expressive_menu_item(
+                        "txt-ctx-copy",
+                        "Copy",
+                        "copy",
+                        Some("Ctrl+C"),
+                        theme.ink,
+                        theme.select,
+                        has_selection,
+                        theme,
+                        move |_, window, cx| {
+                            let focus = store_copy.read(cx).text_menu_focus.clone();
+                            store_copy.update(cx, AppStore::close_dialog);
+                            if let Some(handle) = focus {
+                                if !handle.is_focused(window) {
+                                    handle.focus(window, cx);
+                                }
+                                handle.dispatch_action(&gpui_component::input::Copy, window, cx);
+                            }
+                        },
+                    ),
+                    expressive_menu_item(
+                        "txt-ctx-paste",
+                        "Paste",
+                        "clipboard",
+                        Some("Ctrl+V"),
+                        theme.ink,
+                        theme.select,
+                        true,
+                        theme,
+                        move |_, window, cx| {
+                            let focus = store_paste.read(cx).text_menu_focus.clone();
+                            store_paste.update(cx, AppStore::close_dialog);
+                            if let Some(handle) = focus {
+                                if !handle.is_focused(window) {
+                                    handle.focus(window, cx);
+                                }
+                                handle.dispatch_action(&gpui_component::input::Paste, window, cx);
+                            }
+                        },
+                    ),
+                ],
+                vec![expressive_menu_item(
+                    "txt-ctx-select-all",
+                    "Select all",
+                    "select",
+                    Some("Ctrl+A"),
+                    theme.ink,
+                    theme.select,
+                    has_text,
+                    theme,
+                    move |_, window, cx| {
+                        let focus = store_all.read(cx).text_menu_focus.clone();
+                        store_all.update(cx, AppStore::close_dialog);
+                        if let Some(handle) = focus {
+                            if !handle.is_focused(window) {
+                                handle.focus(window, cx);
+                            }
+                            handle.dispatch_action(&gpui_component::input::SelectAll, window, cx);
+                        }
+                    },
+                )],
+            ];
+            if is_editor {
+                groups.push(vec![expressive_menu_item(
+                    "txt-ctx-preview",
+                    "Preview note",
+                    "eye",
+                    None,
+                    theme.accent,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_preview.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.set_editor_mode(EditorViewMode::Preview, cx);
+                        });
+                    },
+                )]);
+            }
+
+            let menu = expressive_menu_stack(groups, 224.0, theme);
+            return Some(cursor_context_menu_backdrop(
+                store.clone(),
+                menu,
+                pos,
+                progress,
+                active.is_some(),
+                false,
+            ));
+        }
+        ActiveDialog::PreviewContextMenu {
+            pos,
+            selected_text,
+            code_block,
+        } => {
+            let store_copy = store.clone();
+            let store_code = store.clone();
+            let store_sel_all = store.clone();
+            let store_edit = store.clone();
+            let has_selection = !selected_text.is_empty();
+            let primary_copy = if has_selection {
+                expressive_menu_item(
+                    "prev-ctx-copy",
+                    "Copy",
+                    "copy",
+                    Some("Ctrl+C"),
+                    theme.ink,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        let text = selected_text.clone();
+                        store_copy.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.copy_text(text, "selection", cx);
+                        });
+                    },
+                )
+            } else {
+                expressive_menu_item(
+                    "prev-ctx-copy-note",
                     "Copy note",
                     "copy",
+                    None,
                     theme.ink,
-                    false,
+                    theme.select,
+                    true,
                     theme,
                     move |_, _, cx| {
                         store_copy.update(cx, |s, cx| {
                             s.close_dialog(cx);
-                            s.copy_note_by_id(note_id, cx);
+                            s.copy_active_note(cx);
                         });
                     },
-                ))
-                .when(!is_private, |el| {
-                    el.child(dropdown_item(
-                        "card-ctx-export",
-                        "Export note",
-                        "download",
-                        theme.ink,
-                        false,
-                        theme,
-                        move |_, _, cx| {
-                            store_export.update(cx, |s, cx| {
-                                s.close_dialog(cx);
-                                s.export_note_by_id(note_id, cx);
-                            });
-                        },
-                    ))
-                })
-                .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(theme.line))
-                .child(dropdown_item(
-                    "card-ctx-delete",
-                    "Delete note",
-                    "trash",
-                    theme.danger,
-                    false,
+                )
+            };
+
+            let mut copy_group = vec![primary_copy];
+            if let Some(code) = code_block {
+                copy_group.push(expressive_menu_item(
+                    "prev-ctx-copy-code",
+                    "Copy code block",
+                    "code",
+                    None,
+                    theme.ink,
+                    theme.select,
+                    true,
                     theme,
                     move |_, _, cx| {
-                        store_del.update(cx, |s, cx| {
-                            s.open_dialog(ActiveDialog::ConfirmDelete(note_id), cx);
+                        let snippet = code.clone();
+                        store_code.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.copy_text(snippet, "code block", cx);
                         });
                     },
                 ));
+            }
+            copy_group.push(expressive_menu_item(
+                "prev-ctx-select-all",
+                "Select all",
+                "select",
+                Some("Ctrl+A"),
+                theme.ink,
+                theme.select,
+                true,
+                theme,
+                move |_, window, cx| {
+                    store_sel_all.update(cx, AppStore::close_dialog);
+                    select_all_preview_text(window, cx);
+                },
+            ));
 
-            let pt = point(px(f32::from(pos.0)), px(f32::from(pos.1)));
-            let store_dismiss_l = store.clone();
-            let store_dismiss_r = store.clone();
-            return Some(
-                div()
-                    .id("card-ctx-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
-                        store_dismiss_l.update(cx, AppStore::close_dialog);
-                    })
-                    .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                        cx.stop_propagation();
-                        store_dismiss_r.update(cx, AppStore::close_dialog);
-                    })
-                    .child(
-                        anchored()
-                            .attach(Bounds::from_corners(pt, pt), Anchor::TopLeft)
-                            .anchor(Anchor::TopLeft)
-                            .offset(point(px(0.0), px(4.0 * progress)))
-                            .snap_to_window_with_margin(px(10.0))
-                            .child(
-                                menu.on_mouse_down(MouseButton::Right, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .opacity(progress)
-                                .rounded(px(12.0 + 8.0 * progress)),
-                            ),
-                    )
-                    .when(active.is_none(), |layer| {
-                        layer.child(div().absolute().inset_0().occlude())
-                    })
-                    .into_any_element(),
-            );
+            let groups = vec![
+                copy_group,
+                vec![expressive_menu_item(
+                    "prev-ctx-edit",
+                    "Edit note",
+                    "pencil",
+                    None,
+                    theme.accent,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_edit.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.set_editor_mode(EditorViewMode::Edit, cx);
+                        });
+                    },
+                )],
+            ];
+
+            let menu = expressive_menu_stack(groups, 224.0, theme);
+            return Some(cursor_context_menu_backdrop(
+                store.clone(),
+                menu,
+                pos,
+                progress,
+                active.is_some(),
+                true,
+            ));
+        }
+        ActiveDialog::ImageContextMenu { pos, path, alt } => {
+            let is_private = aeronote_app::storage::normalize_attachment_ref(&path)
+                .is_some_and(|k| k.starts_with("private/"));
+            let store_copy = store.clone();
+            let store_save = store.clone();
+            let store_open = store.clone();
+            let copy_path = path.clone();
+            let save_path = path.clone();
+            let save_alt = alt;
+            let open_path = path;
+
+            let mut groups: Vec<Vec<AnyElement>> = Vec::new();
+            if !is_private {
+                groups.push(vec![expressive_menu_item(
+                    "img-ctx-open",
+                    "Open in viewer",
+                    "external-link",
+                    None,
+                    theme.accent,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_open.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.open_image_externally(&open_path, cx);
+                        });
+                    },
+                )]);
+            }
+            groups.push(vec![
+                expressive_menu_item(
+                    "img-ctx-copy",
+                    "Copy image",
+                    "copy",
+                    None,
+                    theme.ink,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_copy.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.copy_image_to_clipboard(&copy_path, cx);
+                        });
+                    },
+                ),
+                expressive_menu_item(
+                    "img-ctx-save",
+                    "Save image as…",
+                    "download",
+                    None,
+                    theme.ink,
+                    theme.select,
+                    true,
+                    theme,
+                    move |_, _, cx| {
+                        store_save.update(cx, |s, cx| {
+                            s.close_dialog(cx);
+                            s.save_image_as(&save_path, &save_alt, cx);
+                        });
+                    },
+                ),
+            ]);
+
+            let menu = expressive_menu_stack(groups, 218.0, theme);
+            return Some(cursor_context_menu_backdrop(
+                store.clone(),
+                menu,
+                pos,
+                progress,
+                active.is_some(),
+                false,
+            ));
         }
         ActiveDialog::AddTag => {
             let store_add = store.clone();
@@ -2517,6 +2854,7 @@ pub fn render_active_dialog(
                             Some("#"),
                             38.0,
                             theme,
+                            store,
                             window,
                             cx,
                         )))
@@ -2603,9 +2941,10 @@ pub fn render_active_dialog(
             let cur_lock = store.read(cx).settings.auto_lock_minutes;
             let title = match kind {
                 SettingsPickerKind::Retention => "Empty trash after",
+                SettingsPickerKind::Attachments => "Clean unused attachments after",
                 SettingsPickerKind::AutoLock => "Auto-lock",
             };
-            let mut menu = dropdown_card(theme).w(px(220.0)).child(
+            let mut menu = dropdown_card(theme).w(px(236.0)).child(
                 div()
                     .px(px(10.0))
                     .pt(px(4.0))
@@ -2617,8 +2956,9 @@ pub fn render_active_dialog(
             );
             match kind {
                 SettingsPickerKind::Retention => {
-                    for (idx, days) in [7, 14, 30, 60, 90, 0].into_iter().enumerate() {
+                    for (idx, days) in [7u32, 14, 30, 60, 90, 0].into_iter().enumerate() {
                         let st = store.clone();
+                        let active = store.read(cx).settings.trash_days == days;
                         menu = menu.child(dropdown_item(
                             ("pick-days", idx),
                             if days == 0 {
@@ -2627,13 +2967,43 @@ pub fn render_active_dialog(
                                 format!("{days} days")
                             },
                             "clock",
-                            theme.ink,
-                            store.read(cx).settings.trash_days == days,
+                            if active { theme.accent } else { theme.ink },
+                            active,
                             theme,
                             move |_, _, cx| {
                                 st.update(cx, |s, cx| {
                                     s.set_preference(|prefs| prefs.trash_days = days, cx);
                                     if let Err(e) = s.engine.clean_trash() {
+                                        s.show_toast(e.to_string(), cx);
+                                    }
+                                });
+                            },
+                        ));
+                    }
+                }
+                SettingsPickerKind::Attachments => {
+                    for (idx, days) in [1u32, 7, 14, 30, 60, 90, 0].into_iter().enumerate() {
+                        let st = store.clone();
+                        let active = store.read(cx).settings.attachment_cleanup_days == days;
+                        let label = match days {
+                            0 => "Never".to_owned(),
+                            1 => "1 day".to_owned(),
+                            d => format!("{d} days"),
+                        };
+                        menu = menu.child(dropdown_item(
+                            ("pick-att-days", idx),
+                            label,
+                            "image",
+                            if active { theme.accent } else { theme.ink },
+                            active,
+                            theme,
+                            move |_, _, cx| {
+                                st.update(cx, |s, cx| {
+                                    s.set_preference(
+                                        |prefs| prefs.attachment_cleanup_days = days,
+                                        cx,
+                                    );
+                                    if let Err(e) = s.engine.clean_attachments() {
                                         s.show_toast(e.to_string(), cx);
                                     }
                                 });
@@ -2661,6 +3031,7 @@ pub fn render_active_dialog(
             }
             let anchor = match kind {
                 SettingsPickerKind::Retention => &inputs.menus.retention,
+                SettingsPickerKind::Attachments => &inputs.menus.attachments,
                 SettingsPickerKind::AutoLock => &inputs.menus.lock,
             };
             return popup(menu, anchor, true);
@@ -2676,6 +3047,9 @@ pub fn render_active_dialog(
         | ActiveDialog::TagFilterMenu
         | ActiveDialog::NoteMoreMenu(_)
         | ActiveDialog::CardContextMenu { .. }
+        | ActiveDialog::TextContextMenu { .. }
+        | ActiveDialog::PreviewContextMenu { .. }
+        | ActiveDialog::ImageContextMenu { .. }
         | ActiveDialog::SettingsPicker(_) => return None,
         ActiveDialog::VaultGate { .. } => {
             let dlg_title = match store.read(cx).vault_gate_mode {
@@ -3062,6 +3436,7 @@ pub fn render_active_dialog(
                                                     None,
                                                     34.,
                                                     theme,
+                                                    store,
                                                     window,
                                                     cx,
                                                 ),
@@ -3219,6 +3594,7 @@ pub fn render_active_dialog(
                         None,
                         40.0,
                         theme,
+                        store,
                         window,
                         cx,
                     ))
@@ -3318,9 +3694,10 @@ pub fn render_active_dialog(
             )
         }
         ActiveDialog::ConfirmDelete(note_id) => {
+            let heading = format_delete_note_heading(&store.read(cx).note_display_title(note_id));
             let store_del = store.clone();
             dialog_shell(
-                "Delete note?",
+                &heading,
                 theme,
                 store_close,
                 div()
@@ -3328,10 +3705,9 @@ pub fn render_active_dialog(
                     .flex_col()
                     .gap(px(12.0))
                     .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.muted)
-                            .child("This note will be removed from your list and synced devices."),
+                        div().text_size(px(13.0)).text_color(theme.muted).child(
+                            "This note will be moved to trash and removed from synced devices.",
+                        ),
                     )
                     .child(div().flex().flex_row().justify_end().child(pill_btn(
                         "dlg-confirm-delete",
@@ -3504,96 +3880,37 @@ pub fn render_active_dialog(
                     .into_any_element(),
             )
         }
-        ActiveDialog::ImagePreview { path, alt } => {
-            let loaded = store.read(cx).load_preview_image(&path);
-            let title = if alt.trim().is_empty() {
-                "Image".to_owned()
-            } else {
-                alt
-            };
-            div()
-                .w_full()
-                .max_w(px(if compact { 364.0 } else { 880.0 }))
-                .max_h(relative(0.88))
-                .overflow_hidden()
-                .p(px(16.0))
-                .rounded(px(24.0))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.frame)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(FONT_DISPLAY)
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.ink)
-                                .child(title),
-                        )
-                        .child(icon_btn(
-                            "dlg-image-close-btn",
-                            "close",
-                            28.0,
-                            15.0,
-                            theme.muted,
-                            None,
-                            theme.hover,
-                            move |_, _, cx| {
-                                store_close.update(cx, AppStore::close_dialog);
-                            },
-                        )),
-                )
-                .child(match loaded {
-                    Ok(image) => div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .rounded(px(14.0))
-                        .bg(theme.panel)
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            img(image)
-                                .w_full()
-                                .h_full()
-                                .max_h(px(if compact { 380.0 } else { 580.0 }))
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                    Err(reason) => div()
-                        .py(px(24.0))
-                        .text_size(px(13.0))
-                        .text_color(theme.muted)
-                        .child(reason),
-                })
-                .with_animation("modal-enter", entrance(200), |el, t| {
-                    el.relative().top(px(8.0 * (1.0 - t)))
-                })
-                .into_any_element()
-        }
         ActiveDialog::ConfirmBulkDelete => {
-            let count = store.read(cx).bulk_selected.len();
+            let (count, single_title) = {
+                let state = store.read(cx);
+                let count = state.bulk_selected.len();
+                let single_title = if count == 1 {
+                    state
+                        .bulk_selected
+                        .iter()
+                        .next()
+                        .copied()
+                        .map(|id| state.note_display_title(id))
+                } else {
+                    None
+                };
+                (count, single_title)
+            };
             let store_del = store.clone();
+            let heading = match single_title {
+                Some(title) => format_delete_note_heading(&title),
+                None if count == 1 => "Delete note?".to_owned(),
+                None => format!("Delete {count} notes?"),
+            };
+            let description = if count == 1 {
+                "This note will be moved to trash and removed from synced devices.".to_owned()
+            } else {
+                format!(
+                    "These {count} notes will be moved to trash and removed from synced devices."
+                )
+            };
             dialog_shell(
-                &format!("Delete {count} note(s)?"),
+                &heading,
                 theme,
                 store_close,
                 div()
@@ -3601,9 +3918,10 @@ pub fn render_active_dialog(
                     .flex_col()
                     .gap(px(12.0))
                     .child(
-                        div().text_size(px(13.0)).text_color(theme.muted).child(
-                            "Selected notes will be removed from your list and synced devices.",
-                        ),
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.muted)
+                            .child(description),
                     )
                     .child(div().flex().flex_row().justify_end().child(pill_btn(
                         "dlg-confirm-bulk-delete",
@@ -3643,6 +3961,142 @@ pub fn render_active_dialog(
             .with_animation("modal-veil", entrance(175), Styled::opacity)
             .into_any_element(),
     )
+}
+
+fn cursor_context_menu_backdrop(
+    store: Entity<AppStore>,
+    menu: Div,
+    pos: (i16, i16),
+    progress: f32,
+    open: bool,
+    keep_selection: bool,
+) -> AnyElement {
+    let pt = point(px(f32::from(pos.0)), px(f32::from(pos.1)));
+    let store_dismiss_l = store.clone();
+    let store_dismiss_r = store;
+    let card = menu
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .opacity(progress)
+        .when(keep_selection, |el| el.keep_text_selection("ctx-menu-keep"));
+    div()
+        .id("cursor-ctx-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            store_dismiss_l.update(cx, AppStore::close_dialog);
+        })
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            cx.stop_propagation();
+            store_dismiss_r.update(cx, AppStore::close_dialog);
+        })
+        .child(
+            anchored()
+                .attach(Bounds::from_corners(pt, pt), Anchor::TopLeft)
+                .anchor(Anchor::TopLeft)
+                .offset(point(px(0.0), px(6.0 * (1.0 - progress))))
+                .snap_to_window_with_margin(px(10.0))
+                .child(card),
+        )
+        .when(!open, |layer| {
+            layer.child(div().absolute().inset_0().occlude())
+        })
+        .into_any_element()
+}
+
+/// Official Material 3 Expressive segmented menu stack: borderless elevated tonal group cards
+/// (`20px` outer corners, `7px` inner seams, `4px` gap between groups, zero 1px divider lines).
+fn expressive_menu_stack(groups: Vec<Vec<AnyElement>>, width: f32, theme: &OrbitTheme) -> Div {
+    let non_empty: Vec<Vec<AnyElement>> = groups.into_iter().filter(|g| !g.is_empty()).collect();
+    let count = non_empty.len();
+    let mut stack = div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    for (idx, items) in non_empty.into_iter().enumerate() {
+        let top_r = if idx == 0 { 20.0 } else { 7.0 };
+        let bottom_r = if idx + 1 == count { 20.0 } else { 7.0 };
+        let mut group_card = div()
+            .w_full()
+            .p(px(6.0))
+            .occlude()
+            .bg(theme.panel)
+            .shadow_lg()
+            .rounded_tl(px(top_r))
+            .rounded_tr(px(top_r))
+            .rounded_bl(px(bottom_r))
+            .rounded_br(px(bottom_r))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+        for item in items {
+            group_card = group_card.child(item);
+        }
+        stack = stack.child(group_card);
+    }
+    stack
+}
+
+/// Tactile Material 3 Expressive menu item with full-pill hover fill, press corner morphing
+/// (`16px → 9px`), and borderless tonal shortcut keycap pills.
+#[allow(clippy::too_many_arguments)]
+fn expressive_menu_item(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    icon_name: &str,
+    shortcut: Option<&'static str>,
+    fg: gpui::Hsla,
+    hover_bg: gpui::Hsla,
+    enabled: bool,
+    theme: &OrbitTheme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(38.0))
+        .flex_none()
+        .px(px(11.0))
+        .rounded(px(16.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .font_family(FONT_DISPLAY)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.rounded(px(9.0)))
+                .on_click(on_click)
+        })
+        .when(!enabled, |el| el.opacity(0.38).cursor_default())
+        .child(orbit_icon(icon_name, 16.0, fg))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .when_some(shortcut, |el, keys| {
+            el.child(
+                div()
+                    .flex_none()
+                    .px(px(6.5))
+                    .py(px(2.0))
+                    .rounded(px(7.0))
+                    .bg(theme.soft)
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .line_height(px(13.0))
+                    .text_color(theme.muted)
+                    .child(keys),
+            )
+        })
+        .into_any_element()
 }
 
 fn dropdown_backdrop(
@@ -3960,6 +4414,20 @@ fn multi_select_chips(
     row.into_any_element()
 }
 
+fn format_delete_note_heading(title: &str) -> String {
+    const MAX_CHARS: usize = 22;
+    let trimmed = title.trim();
+    let display = if trimmed.is_empty() {
+        "Untitled".to_owned()
+    } else if trimmed.chars().count() > MAX_CHARS {
+        let clipped: String = trimmed.chars().take(MAX_CHARS).collect();
+        format!("{}…", clipped.trim_end())
+    } else {
+        trimmed.to_owned()
+    };
+    format!("Delete \"{display}\"?")
+}
+
 fn dialog_shell(
     title: &str,
     theme: &OrbitTheme,
@@ -4000,8 +4468,12 @@ fn dialog_shell_with_footer(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .font_family(FONT_DISPLAY)
                         .text_size(px(17.0))
                         .font_weight(FontWeight::SEMIBOLD)
