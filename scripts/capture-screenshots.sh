@@ -374,7 +374,7 @@ EOF
 write_settings() {
   local win_pref="$1"
   local last_exp="false"
-  if [[ "$win_pref" == "full" ]]; then
+  if [[ "$win_pref" == "Full" ]]; then
     last_exp="true"
   fi
   cat > "$VAULT_DIR/.aeronote/settings.toml" <<EOF
@@ -727,12 +727,12 @@ PY
 echo "Capturing AeroNote preview screenshots (backend=$BACKEND, surface=$SURFACE_HEX, frame=$FRAME_HEX, bg=$BG_HEX)..."
 
 if [[ "$BACKEND" == "hyprland" ]]; then
-  capture_surface_hyprland "full" "--expanded" "studio"
-  capture_surface_hyprland "compact" "" "compact"
+  capture_surface_hyprland "Full" "--expanded" "studio"
+  capture_surface_hyprland "Compact" "" "compact"
 else
   start_headless_sway
-  capture_surface_headless "full" "--expanded" "studio" 1080 700
-  capture_surface_headless "compact" "" "compact" 396 550
+  capture_surface_headless "Full" "--expanded" "studio" 1080 700
+  capture_surface_headless "Compact" "" "compact" 396 550
 fi
 
 mkdir -p "$(dirname "$OUTPUT_PATH")"
