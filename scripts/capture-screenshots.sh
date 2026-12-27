@@ -373,11 +373,16 @@ EOF
 
 write_settings() {
   local win_pref="$1"
+  local last_exp="false"
+  if [[ "$win_pref" == "full" ]]; then
+    last_exp="true"
+  fi
   cat > "$VAULT_DIR/.aeronote/settings.toml" <<EOF
 theme_mode = "dark"
 matugen = false
 preview_on_open = true
-window_preference = "${win_pref}"
+window_mode = "${win_pref}"
+last_expanded = ${last_exp}
 hide_on_blur = false
 start_on_startup = false
 auto_sync_wifi = false
@@ -553,6 +558,7 @@ capture_surface_headless() {
     XDG_CONFIG_HOME="$ISO_CONFIG" \
     XDG_DATA_HOME="$ISO_DATA" \
     AERONOTE_IPC_SOCKET="$sock" \
+    RUST_LOG="${RUST_LOG:-aeronote=debug,gpui_linux=debug,gpui_wgpu=info}" \
     "${vk_env[@]}" \
     "$BIN_PATH" --vault "$VAULT_DIR" ${extra_flag:+"$extra_flag"} >"$TMP_DIR/${out_name}.log" 2>&1 &
   CHILD_PID=$!
@@ -563,9 +569,10 @@ capture_surface_headless() {
   local captured="0"
   local settled_count=0
   local ok_count=0
+  local last_bbox="NONE"
 
-  # Poll up to ~30s for Lavapipe first-frame render + entrance animation settle.
-  for attempt in $(seq 1 90); do
+  # Poll up to ~25s for Lavapipe first-frame render + entrance animation settle.
+  for attempt in $(seq 1 45); do
     if ! kill -0 "$CHILD_PID" 2>/dev/null; then
       echo "Error: AeroNote exited prematurely while capturing $out_name:" >&2
       cat "$TMP_DIR/${out_name}.log" >&2 || true
@@ -665,6 +672,7 @@ else:
 PY
 )"
 
+    last_bbox="$bbox"
     if [[ "$bbox" == OK* ]]; then
       ok_count=$((ok_count + 1))
       if [[ -f "$prev_crop" ]] && cmp -s "$prev_crop" "$cur_crop"; then
@@ -687,6 +695,10 @@ PY
     fi
   done
 
+  if [[ "$captured" == "1" ]]; then
+    echo "Captured headless ${out_name}: ${last_bbox} (ok_count=${ok_count}, settled=${settled_count})"
+  fi
+
   kill "$CHILD_PID" 2>/dev/null || true
   wait "$CHILD_PID" 2>/dev/null || true
   CHILD_PID=""
@@ -694,10 +706,18 @@ PY
 
   if [[ "$captured" != "1" ]]; then
     if [[ -f "$cur_crop" ]]; then
-      echo "Warning: $out_name pixels were still animating after timeout; using latest frame." >&2
+      echo "Warning: $out_name pixels were still animating after timeout (${last_bbox}); using latest frame." >&2
     else
-      echo "Error: timed out waiting for headless $out_name frame to render." >&2
+      echo "Error: timed out waiting for headless $out_name frame to render (last_bbox=${last_bbox})." >&2
+      echo "--- sway outputs ---" >&2
+      XDG_RUNTIME_DIR="$HEADLESS_XDG" WAYLAND_DISPLAY="$HEADLESS_WAYLAND" SWAYSOCK="$HEADLESS_SWAYSOCK" \
+        swaymsg -t get_outputs >&2 || true
+      echo "--- sway tree ---" >&2
+      XDG_RUNTIME_DIR="$HEADLESS_XDG" WAYLAND_DISPLAY="$HEADLESS_WAYLAND" SWAYSOCK="$HEADLESS_SWAYSOCK" \
+        swaymsg -t get_tree >&2 || true
+      echo "--- aeronote ${out_name}.log ---" >&2
       cat "$TMP_DIR/${out_name}.log" >&2 || true
+      echo "--- sway.log ---" >&2
       cat "$TMP_DIR/sway.log" >&2 || true
       exit 1
     fi
