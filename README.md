@@ -99,6 +99,7 @@ When the desktop app is running, edits stream straight through it so open notes 
 
 Technical details live in [`docs/`](docs/):
 
+- [**Changelog**](CHANGELOG.md) - release history and user-visible changes.
 - [**Architecture Overview**](docs/ARCHITECTURE.md) - crate structure, storage model, Private Vault design, LAN sync, Desktop GPUI & Android Compose layout.
 - [**Technical Specification**](docs/SPEC.md) - vault & `.md` schema, encryption envelope, QUIC/mDNS/SPAKE2 sync protocol, MCP tools & resources, IPC, and desktop runtime contracts.
 

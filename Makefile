@@ -18,7 +18,7 @@ GRADLE_HOME   ?= $(HOME)/.gradle
 RUST_ENV      := RUSTUP_HOME="$(RUSTUP_HOME)" CARGO_HOME="$(CARGO_HOME)" PATH="$(CARGO_BIN):$$PATH"
 ANDROID_ENV   := JAVA_HOME="$(JAVA_HOME)" ANDROID_HOME="$(ANDROID_HOME)" GRADLE_USER_HOME="$(GRADLE_HOME)"
 
-.PHONY: help fmt ci check clippy test screenshots release desktop-build desktop-install desktop-run \
+.PHONY: help fmt ci check clippy test screenshots release-notes release desktop-build desktop-install desktop-run \
         android-jni android-test android-apk android-apk-debug android-install android-run run
 
 help: ## Show available AeroNote commands
@@ -36,8 +36,12 @@ clippy: ## Run pedantic Clippy across all Rust targets
 test: ## Run Rust workspace tests headlessly
 	@DISPLAY= WAYLAND_DISPLAY= RUSTFLAGS="-Dwarnings" $(RUST_ENV) cargo test --workspace
 
-screenshots: ## Refresh README preview screenshot if UI changed (pass ARGS=--screenshots or --no-screenshots)
+screenshots: ## Refresh README preview screenshot if UI changed (pass ARGS=--screenshots or --backend headless)
 	@bash scripts/capture-screenshots.sh $(ARGS)
+
+release-notes: ## Preview generated GitHub Release notes for TAG (defaults to current Cargo.toml version)
+	@TAG="$${TAG:-v$$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')}"; \
+	bash scripts/extract-release-notes.sh "$$TAG"
 
 release: ## Push main and current vX.Y.Z tag atomically so Release CI runs on main with warm caches
 	@TAG="$${TAG:-v$$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')}"; \
