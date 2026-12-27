@@ -456,7 +456,7 @@ fn compact_window_options(cx: &App) -> WindowOptions {
     {
         use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
         let _ = cx;
-        if is_hyprland() {
+        if is_hyprland() || std::env::var_os("AERONOTE_COMPACT_NORMAL_WINDOW").is_some() {
             return WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Point::default(),

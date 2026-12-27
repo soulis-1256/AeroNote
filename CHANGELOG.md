@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Wayland Compact window sizing** — account for Linux client-side shadow insets in `CompactView` bounds checks so the Compact popover preserves its full `396×550` content dimensions without shrinking.
+
 ## [0.3.0] - 2026-12-27
 
 3-color Folio theme, Material 3 Expressive menus, cross-block selectable Markdown preview, and background sync hardening across Desktop and Android.

@@ -558,6 +558,7 @@ capture_surface_headless() {
     XDG_CONFIG_HOME="$ISO_CONFIG" \
     XDG_DATA_HOME="$ISO_DATA" \
     AERONOTE_IPC_SOCKET="$sock" \
+    AERONOTE_COMPACT_NORMAL_WINDOW=1 \
     RUST_LOG="${RUST_LOG:-aeronote=debug,gpui_linux=debug,gpui_wgpu=info}" \
     "${vk_env[@]}" \
     "$BIN_PATH" --vault "$VAULT_DIR" ${extra_flag:+"$extra_flag"} >"$TMP_DIR/${out_name}.log" 2>&1 &

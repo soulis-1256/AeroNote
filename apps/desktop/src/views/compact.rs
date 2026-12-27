@@ -228,7 +228,11 @@ impl CompactView {
         let hyprland = crate::hyprland::is_hyprland();
         let mut _correction = None;
         subscriptions.push(cx.observe_window_bounds(window, move |_, window, cx| {
-            let target = gpui::size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT));
+            let pad = gpui_component::window_paddings(window);
+            let target = gpui::size(
+                px(COMPACT_WIDTH) + pad.left + pad.right,
+                px(COMPACT_HEIGHT) + pad.top + pad.bottom,
+            );
             if window.is_fullscreen() || window.viewport_size() == target {
                 return;
             }
