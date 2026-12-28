@@ -689,9 +689,9 @@ impl AeroNoteEngine {
 
     /// Lists notes matching `filter` across public and/or unlocked private scopes.
     pub fn list_notes(&self, filter: &NoteFilter) -> DomainResult<Vec<NoteSummary>> {
-        match filter.scope {
-            NoteScopeFilter::PublicOnly => self.inner.storage.list_public(filter),
-            NoteScopeFilter::PrivateOnly => self.inner.vault.list_notes(filter),
+        let mut notes = match filter.scope {
+            NoteScopeFilter::PublicOnly => self.inner.storage.list_public(filter)?,
+            NoteScopeFilter::PrivateOnly => self.inner.vault.list_notes(filter)?,
             NoteScopeFilter::AllUnlocked => {
                 let mut unbounded = filter.clone();
                 unbounded.limit = None;
@@ -703,34 +703,42 @@ impl AeroNoteEngine {
                 if let Some(limit) = filter.limit {
                     combined.truncate(limit);
                 }
-                Ok(combined)
+                combined
             }
-        }
+        };
+        aeronote_domain::separate_summary_colors(&mut notes);
+        Ok(notes)
     }
 
     /// Full-text search across SQLite FTS5 (public) and/or in-memory unlocked private notes.
     pub fn search_notes(&self, query: &str, filter: &NoteFilter) -> DomainResult<Vec<SearchHit>> {
-        match filter.scope {
-            NoteScopeFilter::PublicOnly => self.inner.storage.search_public(query, filter),
-            NoteScopeFilter::PrivateOnly => self.inner.vault.search_notes(query, filter),
+        let mut hits = match filter.scope {
+            NoteScopeFilter::PublicOnly => self.inner.storage.search_public(query, filter)?,
+            NoteScopeFilter::PrivateOnly => self.inner.vault.search_notes(query, filter)?,
             NoteScopeFilter::AllUnlocked => {
                 let mut unbounded = filter.clone();
                 unbounded.limit = None;
-                let mut hits = self.inner.storage.search_public(query, &unbounded)?;
+                let mut combined = self.inner.storage.search_public(query, &unbounded)?;
                 if self.is_vault_unlocked() {
-                    hits.extend(self.inner.vault.search_notes(query, &unbounded)?);
+                    combined.extend(self.inner.vault.search_notes(query, &unbounded)?);
                 }
-                hits.sort_by(|a, b| {
+                combined.sort_by(|a, b| {
                     b.score
                         .total_cmp(&a.score)
                         .then_with(|| b.note.updated_at.cmp(&a.note.updated_at))
                 });
                 if let Some(limit) = filter.limit {
-                    hits.truncate(limit);
+                    combined.truncate(limit);
                 }
-                Ok(hits)
+                combined
             }
+        };
+        let mut hues: Vec<u8> = hits.iter().map(|h| h.note.color_index).collect();
+        aeronote_domain::separate_note_colors(&mut hues);
+        for (hit, hue) in hits.iter_mut().zip(hues) {
+            hit.note.color_index = hue;
         }
+        Ok(hits)
     }
 
     /// Loads a full note by `NoteId` (checks public index first, then unlocked private cache).

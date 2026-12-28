@@ -177,17 +177,18 @@ impl SyncVaultHost for EngineSyncHost {
         kind: NoteKind,
         filename: &str,
         hlc: Hlc,
+        deleted_hash: Option<[u8; 32]>,
         source_peer: Option<&PeerId>,
     ) -> DomainResult<()> {
         let storage = self.engine.storage();
         match kind {
             NoteKind::PublicMd => {
-                storage.apply_synced_public_delete(id, filename, hlc)?;
+                storage.apply_synced_public_delete(id, filename, hlc, deleted_hash)?;
                 self.engine
                     .emit_from_sync(EngineEvent::NoteDeleted { id }, source_peer);
             }
             NoteKind::PrivateEnc => {
-                storage.delete_private_ciphertext(id, hlc)?;
+                storage.delete_private_ciphertext(id, hlc, deleted_hash)?;
                 self.engine.reload_unlocked_private_vault()?;
                 self.engine
                     .emit_from_sync(EngineEvent::NoteDeleted { id }, source_peer);

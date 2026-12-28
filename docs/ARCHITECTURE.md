@@ -52,8 +52,9 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
 | `aeronote-sync` | LAN-only `iroh` QUIC + TLS 1.3 transport, mDNS discovery, Ed25519 peer pinning, QR/SPAKE2 pairing, manifest diffing, 3-way merge, tombstone GC. |
 | `aeronote-app` | Unified `AeroNoteEngine` facade, broadcast `EngineEvent` stream, auto-sync scheduler, trash/recovery, auto-lock watchdog, single-instance local IPC. |
 | `aeronote-mcp` | Official Rust MCP server (`rmcp`) over `stdio` (with live IPC forwarding) and optional loopback Streamable HTTP. |
+| `aeronote-update` | GitHub release checks and SHA-256-verified downloads shared by Desktop and Android (via UniFFI), isolated from the note engine and sync stack. |
 | `aeronote-ffi` | Async UniFFI bindings bridging `AeroNoteEngine` to Android Kotlin (`suspend` functions + event callbacks). |
-| `apps/desktop` | GPUI desktop app (Compact Tray Popover + Expanded Studio), `gpui-tray`, Hyprland window rules, Dux Matugen theme sync, CLI (`toggle`, `mcp`). |
+| `apps/desktop` | GPUI desktop app (Compact Tray Popover + Expanded window), `gpui-tray`, Hyprland window rules, Dux Matugen theme sync, CLI (`toggle`, `mcp`). |
 | `apps/android` | Kotlin + Jetpack Compose + Material 3 Expressive (`1.5.0`), home-screen widget, `BiometricPrompt` + `AndroidKeyStore`, CameraX QR pairing, `MulticastLock`. |
 
 ---
@@ -84,17 +85,25 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
 Both surfaces share a single `Entity<AppStore>` so active note, caret/scroll state, unsaved edits, and search query carry seamlessly across Expand ↔ Collapse:
 
 - **Compact Tray Popover (`396 × 550 px`):** Anchored beside the system tray (`gpui-tray` via StatusNotifierItem on Linux, `Shell_NotifyIconW` on Windows). The system tray icon dynamically tints from `theme.accent` on Dark/Light and Dux Matugen updates.
-- **Expanded Studio (`1080 × 700 px`, resizable):** Pinned left navigation rail (`74 px`), pinned top horizontal Notes Shelf (real `.overflow_x_scroll()` viewport with smooth wheel/trackpad momentum and a custom slim horizontal scrollbar on overflow), pinned left Inspector column, and body-only vertical Markdown scrolling.
-- **Unified Card Anatomy:** Compact, Studio, and Android cards all align titles flush left, place the Lucide `bot-message-square` AI-edited icon + pin/lock + relative time in the top-right meta cluster, and render `#tag` chips (left) + checklist `done/total` counter (right) along the bottom row.
-- **Dux Matugen Sync (Linux):** Polls `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz to tint chrome, buttons, and the tray icon while intentionally preserving the 5 distinct note tile colors. While active, the manual Dark/Light toggle is disabled with an explanatory hover tooltip.
+- **Expanded Window (`1080 × 700 px`, resizable):** Pinned left navigation rail (`74 px`), pinned top horizontal Notes Shelf (real `.overflow_x_scroll()` viewport with smooth wheel/trackpad momentum and a custom slim horizontal scrollbar on overflow), pinned left Inspector column, and body-only vertical Markdown scrolling.
+- **Unified Card Anatomy:** Compact, Expanded, and Android cards all align titles flush left, place the Lucide `bot-message-square` AI-edited icon + pin/lock + relative time in the top-right meta cluster, and render `#tag` chips (left) + checklist `done/total` counter (right) along the bottom row.
+- **Dux Matugen Sync (Linux):** Polls `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz to tint chrome, buttons, and the tray icon while preserving dynamic OKLCH note card colors. While active, the manual Dark/Light toggle is disabled with an explanatory hover tooltip.
 
 ### Android App
 
-Native Kotlin + Jetpack Compose + Material 3 Expressive (`material3 1.5.0`) backed by `aeronote-ffi` (UniFFI). Shares the same 5-color note tile palette (preserved even with Android Material You dynamic color), includes a responsive RemoteViews home-screen widget for active public notes, `BiometricPrompt` + `AndroidKeyStore` vault unlock, CameraX QR pairing, and lifecycle-scoped `WifiManager.MulticastLock` management.
+Native Kotlin + Jetpack Compose + Material 3 Expressive (`material3 1.5.0`) backed by `aeronote-ffi` (UniFFI). Shares the same dynamic OKLCH note card colors (preserved even with Android Material You dynamic color), includes a responsive RemoteViews home-screen widget for active public notes, `BiometricPrompt` + `AndroidKeyStore` vault unlock, CameraX QR pairing, and lifecycle-scoped `WifiManager.MulticastLock` management.
+
+### App Updates
+
+Desktop runs the blocking update client on a Tokio worker, while Android calls it over UniFFI on `Dispatchers.IO`. Both apps keep automatic checks opt-in with independent local preferences. Manual and scheduled checks query GitHub's latest release endpoint and only accept newer stable `vX.Y.Z` tags, pinning the expected filename, byte length, and SHA-256 digest from that response. Downloads always target the official repository, restrict redirects to GitHub's asset hosts, and only hand a temporary file to the installer after size and digest verification pass.
+
+On Desktop, the updater extracts the single x86-64 binary into the install directory and validates its ELF or PE header before swapping it in. Linux hard-links the current binary to `aeronote.previous` and atomically replaces the executable; Windows renames the running executable to `aeronote.exe.previous` and restores it if replacement fails. Neither platform requests elevation or forces an immediate restart. On Android, the verified APK is staged in private app cache, checked for a matching package ID, version name, and strictly higher `versionCode`, and handed to the system package installer via `FileProvider`.
 
 ---
 
 ## 6. Verification & Quality Gates
 
 - Workspace lints enforce Edition 2024, `clippy::pedantic`, `#![deny(unsafe_code)]` across core crates, and `#![deny(clippy::unwrap_used)]` in non-test library code.
+- Integration tests in `aeronote-app` are split between single-vault disk behavior (`vault_integration`) and paired engines over local QUIC (`sync_integration`); either target can be run directly with `cargo test -p aeronote-app --test <name>`. Randomized `proptest` sync runs also verify that every unoverwritten edit survives convergence, and updater tests rely solely on local fixtures so CI stays offline.
+- Mid-sync typing regressions use `aeronote-sync`'s `test-hooks` dev feature to inject deterministic desktop saves right before a phone push is sent, verifying immediate merge behavior before checking two-device convergence.
 - `make ci` runs `cargo fmt --check`, `cargo check --workspace --all-targets` (`-Dwarnings`), `cargo clippy --workspace --all-targets -- -D warnings`, headless Rust workspace tests (domain codecs, atomic storage/FTS5, crypto tamper/rotation, `proptest` LAN sync convergence, MCP JSON-RPC & vault security boundaries, GPUI layout/scroll/Matugen invariants), plus Android Kotlin compilation and JVM unit tests.

@@ -219,6 +219,7 @@ fun NotesHomeScreen(
                             onHomeClick = onExitVault,
                             onVaultClick = if (inVault) onLockVault else onOpenVault,
                             onSyncClick = { onNavigate(ScreenRoute.Sync) },
+                            updateAvailable = state.appUpdate.available,
                             onSettingsClick = { onNavigate(ScreenRoute.Settings) },
                         )
                     }
@@ -397,6 +398,7 @@ private fun HomeTopBar(
     onHomeClick: () -> Unit,
     onVaultClick: () -> Unit,
     onSyncClick: () -> Unit,
+    updateAvailable: Boolean,
     onSettingsClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -537,9 +539,9 @@ private fun HomeTopBar(
         // Settings button
         CircleActionButton(
             icon = Icons.Outlined.Settings,
-            contentDescription = "Settings",
-            containerColor = idleIconBg,
-            contentColor = colors.onSurface,
+            contentDescription = if (updateAvailable) "Settings · Update available" else "Settings",
+            containerColor = if (updateAvailable) colors.primaryContainer else idleIconBg,
+            contentColor = if (updateAvailable) colors.onPrimaryContainer else colors.onSurface,
             onClick = onSettingsClick,
         )
     }

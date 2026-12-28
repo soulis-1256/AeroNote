@@ -7,6 +7,7 @@
 //! This crate intentionally performs zero I/O, zero async execution, and has no UI
 //! or networking dependencies.
 
+pub mod color;
 pub mod error;
 pub mod event;
 pub mod hlc;
@@ -15,6 +16,7 @@ pub mod note;
 pub mod ports;
 pub mod sync;
 
+pub use color::{hue_distance, note_tile_rgb, separate_note_colors, separate_summary_colors};
 pub use error::{DomainError, DomainResult};
 pub use event::EngineEvent;
 pub use hlc::{Hlc, HlcClock};

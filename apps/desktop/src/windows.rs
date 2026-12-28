@@ -13,17 +13,17 @@ use crate::hyprland::{
 };
 use crate::store::AppStore;
 use crate::views::compact::CompactView;
-use crate::views::studio::StudioView;
+use crate::views::expanded::ExpandedView;
 
-/// Exact Orbit Compact Tray Popover dimensions.
+/// Exact Compact Tray Popover dimensions.
 pub const COMPACT_WIDTH: f32 = 396.0;
 pub const COMPACT_HEIGHT: f32 = 550.0;
 
-/// Exact Orbit Expanded Studio dimensions.
-pub const STUDIO_WIDTH: f32 = 1080.0;
-pub const STUDIO_HEIGHT: f32 = 700.0;
-pub const STUDIO_MIN_WIDTH: f32 = 850.0;
-pub const STUDIO_MIN_HEIGHT: f32 = 550.0;
+/// Exact Expanded window dimensions.
+pub const EXPANDED_WIDTH: f32 = 1080.0;
+pub const EXPANDED_HEIGHT: f32 = 700.0;
+pub const EXPANDED_MIN_WIDTH: f32 = 850.0;
+pub const EXPANDED_MIN_HEIGHT: f32 = 550.0;
 
 /// Debounce window so clicking the system tray icon while Compact is open closes it cleanly
 /// (via blur-to-hide) without immediately reopening it on the tray activation signal.
@@ -37,7 +37,7 @@ pub enum WindowMode {
 }
 
 /// Global coordinator enforcing strict single-window presentation (Compact Tray Popover XOR
-/// Centered Expanded Studio) backed by ONE shared `Entity<AppStore>`.
+/// Expanded window) backed by ONE shared `Entity<AppStore>`.
 pub struct WindowController {
     pub store: Entity<AppStore>,
     active_mode: Option<WindowMode>,
@@ -90,7 +90,7 @@ impl WindowController {
     /// toggles it closed cleanly instead of bouncing back open.
     ///
     /// Strictly guarded so a blur fired during `switch_to_expanded` NEVER tears down the
-    /// newly spawned Expanded Studio window.
+    /// newly spawned Expanded window.
     pub fn close_from_blur(window: &mut gpui::Window, cx: &mut App) {
         if !cx.has_global::<Self>() {
             return;
@@ -149,15 +149,15 @@ impl WindowController {
         }
     }
 
-    /// Swaps directly from the currently executing Expanded Studio window into the Compact
+    /// Swaps directly from the currently open Expanded window into the Compact
     /// Tray Popover (anchored to the tray icon) with zero overlap and zero state loss.
     pub fn switch_to_compact(current_window: &mut gpui::Window, cx: &mut App) {
         current_window.remove_window();
         Self::open_mode(WindowMode::Compact, false, cx);
     }
 
-    /// Swaps directly from the currently executing Compact Tray Popover into the Centered
-    /// Expanded Studio with zero overlap and zero state loss.
+    /// Swaps directly from the currently open Compact Tray Popover into the
+    /// Expanded window with zero overlap and zero state loss.
     pub fn switch_to_expanded(current_window: &mut gpui::Window, cx: &mut App) {
         current_window.remove_window();
         Self::open_mode(WindowMode::Expanded, false, cx);
@@ -210,7 +210,7 @@ impl WindowController {
         Self::open_mode(WindowMode::Compact, true, cx);
     }
 
-    /// Opens (or focuses) the Centered Expanded Studio, closing any existing Compact window first.
+    /// Opens (or focuses) the Expanded window, closing any existing Compact window first.
     pub fn show_expanded(cx: &mut App) {
         if Self::try_focus_existing(WindowMode::Expanded, cx) {
             return;
@@ -332,7 +332,7 @@ impl WindowController {
                             cx.new(|cx| Root::new(view, window, cx))
                         }
                         WindowMode::Expanded => {
-                            let view = cx.new(|cx| StudioView::new(store_primary, window, cx));
+                            let view = cx.new(|cx| ExpandedView::new(store_primary, window, cx));
                             cx.new(|cx| Root::new(view, window, cx))
                         }
                     }
@@ -355,7 +355,7 @@ impl WindowController {
                                 cx.new(|cx| Root::new(view, window, cx))
                             }
                             WindowMode::Expanded => {
-                                let view = cx.new(|cx| StudioView::new(store, window, cx));
+                                let view = cx.new(|cx| ExpandedView::new(store, window, cx));
                                 cx.new(|cx| Root::new(view, window, cx))
                             }
                         }
@@ -534,12 +534,12 @@ fn compact_fallback_options(cx: &App) -> WindowOptions {
     }
 }
 
-/// Expanded Studio window options:
+/// Expanded window options:
 /// Always uses a standard floating, movable, resizable `WindowKind::Normal` (`xdg_toplevel` on
 /// Wayland with `app_id = "aeronote-expanded"`, centered on Windows/macOS) with client-side
 /// Orbit chrome, drag-to-move header, and 8-edge resize handles.
 fn expanded_window_options(cx: &App) -> WindowOptions {
-    let win_size = size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT));
+    let win_size = size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT));
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, win_size, cx)),
         titlebar: Some(TitlebarOptions {
@@ -555,7 +555,7 @@ fn expanded_window_options(cx: &App) -> WindowOptions {
         is_minimizable: true,
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some(EXPANDED_APP_ID.to_owned()),
-        window_min_size: Some(size(px(STUDIO_MIN_WIDTH), px(STUDIO_MIN_HEIGHT))),
+        window_min_size: Some(size(px(EXPANDED_MIN_WIDTH), px(EXPANDED_MIN_HEIGHT))),
         window_decorations: Some(WindowDecorations::Client),
         ..WindowOptions::default()
     }

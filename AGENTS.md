@@ -1,4 +1,4 @@
-# Agent Instructions — AeroNote
+# Agent Instructions: AeroNote
 
 ## Architecture & Commands
 
@@ -11,7 +11,7 @@
 
 - **Always update `CHANGELOG.md`** whenever making any user-visible change (new features, UX/visual updates, behavior changes, bug fixes, packaging/install changes).
 - Add concise, user-facing bullet points under `## [Unreleased]` using standard Keep a Changelog subsections (`### Added`, `### Changed`, `### Fixed`, `### Removed`).
-- Do **not** skip `CHANGELOG.md` — GitHub Actions extracts GitHub Release notes directly from `CHANGELOG.md` via `scripts/extract-release-notes.sh`.
+- Do **not** skip `CHANGELOG.md`: GitHub Actions extracts GitHub Release notes directly from `CHANGELOG.md` via `scripts/extract-release-notes.sh`.
 
 ## Cutting a Release (`vX.Y.Z`)
 

@@ -1,9 +1,4 @@
 <resources>
-    <color name="widget_tile_0">#242F5C</color>
-    <color name="widget_tile_1">#4D3D1C</color>
-    <color name="widget_tile_2">#542B22</color>
-    <color name="widget_tile_3">#1D4036</color>
-    <color name="widget_tile_4">#38342D</color>
     <color name="widget_text">#F3F2EE</color>
     <color name="widget_paper">#141518</color>
     <color name="widget_panel">#1C1D22</color>

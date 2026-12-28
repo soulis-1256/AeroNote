@@ -55,6 +55,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.aeronote.BuildConfig
+import app.aeronote.ui.state.AppUpdate
+import app.aeronote.ui.state.installerIntent
 import app.aeronote.ui.state.AeroNoteUiState
 import app.aeronote.ui.theme.LocalOrbitColors
 
@@ -406,7 +409,7 @@ fun SettingsScreen(
                         icon = Icons.Outlined.Schedule,
                         title = "Background sync reliability",
                         subtitle = if (state.batteryUnrestricted) {
-                            "Battery is Unrestricted — Android allows periodic Wi-Fi sync while idle."
+                            "Battery is Unrestricted. Android allows periodic Wi-Fi sync while idle."
                         } else {
                             "Best-effort while idle (Android Doze can delay sync). Tap to set Battery to Unrestricted."
                         },
@@ -429,6 +432,59 @@ fun SettingsScreen(
                         },
                     )
                 }
+            }
+
+            val update = state.appUpdate
+            ExpressiveSettingsSection(title = "Updates") {
+                ExpressiveSegmentRow(
+                    position = SegmentPosition.Top,
+                    icon = Icons.Outlined.Refresh,
+                    title = "AeroNote v${BuildConfig.VERSION_NAME}",
+                    subtitle = update.message,
+                    trailing = {
+                        update.action?.let { label ->
+                            FilledTonalButton(
+                                onClick = {
+                                    when (update) {
+                                        is AppUpdate.Available -> preferences.downloadAndroidUpdate()
+                                        is AppUpdate.Ready -> {
+                                            if (!update.apk.isFile) {
+                                                preferences.checkForUpdates()
+                                            } else {
+                                                runCatching {
+                                                    val intent = installerIntent(context, update.apk)
+                                                    if (intent.action == Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) {
+                                                        preferences.showToast("Allow installs from AeroNote, then return and tap Install again")
+                                                    }
+                                                    context.startActivity(intent)
+                                                }
+                                                    .onFailure { preferences.showToast("Couldn’t open the Android installer") }
+                                            }
+                                        }
+                                        else -> preferences.checkForUpdates()
+                                    }
+                                },
+                                modifier = Modifier.height(40.dp),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                            ) {
+                                Text(label, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                )
+                ExpressiveSegmentRow(
+                    position = SegmentPosition.Bottom,
+                    icon = Icons.Outlined.Schedule,
+                    title = "Automatic checks",
+                    subtitle = "Check on launch (up to once a day). Always asks before downloading.",
+                    trailing = {
+                        Switch(
+                            checked = state.androidPrefs.checkForUpdates,
+                            onCheckedChange = preferences::setAutomaticChecks,
+                        )
+                    },
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))

@@ -16,14 +16,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub enum IpcRequest {
     /// Health / single-instance check.
     Ping,
-    /// Toggle window visibility (compact tray popover or centered expanded studio).
+    /// Toggle window visibility (compact tray popover or expanded window).
     Toggle {
         /// `true` for `aeronote toggle --expanded`, `false` for compact popover.
         expanded: bool,
     },
     /// Explicitly show the window in compact or expanded mode.
     Show {
-        /// `true` for expanded studio.
+        /// `true` for expanded window.
         expanded: bool,
     },
     /// Hide the desktop window.

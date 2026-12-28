@@ -15,7 +15,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub vault: Option<PathBuf>,
 
-    /// Force Expanded Studio regardless of the window preference.
+    /// Open the expanded window regardless of the window preference.
     #[arg(long)]
     pub expanded: bool,
 
@@ -34,7 +34,7 @@ pub enum Command {
     /// Toggle the running `AeroNote` window (bind this to a Hyprland / OS global hotkey).
     #[command(about = "Toggle the running AeroNote window (bind to a Hyprland / OS global hotkey)")]
     Toggle {
-        /// Force Expanded Studio regardless of the window preference.
+        /// Open the expanded window regardless of the window preference.
         #[arg(long)]
         expanded: bool,
     },

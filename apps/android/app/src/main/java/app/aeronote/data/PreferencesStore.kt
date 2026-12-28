@@ -18,12 +18,14 @@ private val Context.aeroNoteDataStore: DataStore<Preferences> by preferencesData
 
 data class AndroidPreferences(
     val dynamicColor: Boolean = false,
+    val checkForUpdates: Boolean = false,
     val biometricEnabled: Boolean = false,
     val hasWrappedDek: Boolean = false,
 )
 
 class PreferencesStore(private val context: Context) {
     private object Keys {
+        val CHECK_UPDATES = booleanPreferencesKey("check_for_updates")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
         val WRAPPED_DEK_CIPHERTEXT = stringPreferencesKey("wrapped_dek_ct")
@@ -32,11 +34,16 @@ class PreferencesStore(private val context: Context) {
 
     val preferences: Flow<AndroidPreferences> = context.aeroNoteDataStore.data.map { prefs ->
         AndroidPreferences(
+            checkForUpdates = prefs[Keys.CHECK_UPDATES] ?: false,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             hasWrappedDek = !prefs[Keys.WRAPPED_DEK_CIPHERTEXT].isNullOrEmpty() &&
                 !prefs[Keys.WRAPPED_DEK_IV].isNullOrEmpty(),
         )
+    }
+
+    suspend fun setCheckForUpdates(enabled: Boolean) {
+        context.aeroNoteDataStore.edit { it[Keys.CHECK_UPDATES] = enabled }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {

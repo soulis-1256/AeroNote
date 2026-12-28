@@ -5,7 +5,7 @@
 //!   (`reserved: [left, top, right, bottom]`) and active monitor geometry.
 //! - Deterministically anchors `aeronote-popover` directly beside the system tray icon
 //!   (top, bottom, left, right, or floating/auto-hide bars) using the live tray click
-//!   coordinate, reusing that remembered coordinate when opened via hotkey or collapsed from Studio.
+//!   coordinate, reusing that remembered coordinate when opened via hotkey or collapsed from Expanded.
 //! - Keeps `aeronote-expanded` floating, centered, movable, and resizable with zero extra
 //!   Hyprland borders or hyprbars titlebars.
 //! - Watches Hyprland `.socket2.sock` to automatically reinstall rules across `hyprctl reload`.
@@ -23,11 +23,11 @@ use std::time::Duration;
 use serde::Deserialize;
 
 #[cfg(any(target_os = "linux", test))]
-use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, STUDIO_HEIGHT, STUDIO_WIDTH};
+use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH};
 
 /// Wayland `app_id` / Hyprland `class` for the Compact Tray Popover window.
 pub const POPOVER_APP_ID: &str = "aeronote-popover";
-/// Wayland `app_id` / Hyprland `class` for the Centered Expanded Studio window.
+/// Wayland `app_id` / Hyprland `class` for the Expanded window.
 pub const EXPANDED_APP_ID: &str = "aeronote-expanded";
 
 #[cfg(any(target_os = "linux", test))]
@@ -90,7 +90,7 @@ pub struct PopoverPlacement {
     /// Target top-left `(x, y)` in Hyprland logical monitor coordinates.
     pub pos: (i32, i32),
     /// Exact tray click coordinate when clicked from the tray icon or bar edge, remembered
-    /// so subsequent hotkey opens and Studio collapses return to the exact same tray icon.
+    /// so subsequent hotkey opens and collapses from Expanded return to the exact same tray icon.
     pub tray_click_pos: Option<(i32, i32)>,
 }
 
@@ -108,14 +108,14 @@ fn compact_h_i32() -> i32 {
 
 #[cfg(any(target_os = "linux", test))]
 #[allow(clippy::cast_possible_truncation)]
-fn studio_w_i32() -> i32 {
-    STUDIO_WIDTH as i32
+fn expanded_w_i32() -> i32 {
+    EXPANDED_WIDTH as i32
 }
 
 #[cfg(any(target_os = "linux", test))]
 #[allow(clippy::cast_possible_truncation)]
-fn studio_h_i32() -> i32 {
-    STUDIO_HEIGHT as i32
+fn expanded_h_i32() -> i32 {
+    EXPANDED_HEIGHT as i32
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -294,8 +294,8 @@ fn compute_placement_from_data(
 pub fn build_window_rules_lua(popover_pos: Option<(i32, i32)>) -> String {
     let pop_w = compact_w_i32();
     let pop_h = compact_h_i32();
-    let stu_w = studio_w_i32();
-    let stu_h = studio_h_i32();
+    let exp_w = expanded_w_i32();
+    let exp_h = expanded_h_i32();
     let move_field = match popover_pos {
         Some((x, y)) => format!(", move = \"{x} {y}\""),
         None => String::new(),
@@ -316,7 +316,7 @@ pub fn build_window_rules_lua(popover_pos: Option<(i32, i32)>) -> String {
             max_size = {{ {pop_w}, {pop_h} }}, \
             size = {{ {pop_w}, {pop_h} }}{move_field} \
         }} \
-        local stu = {{ \
+        local exp = {{ \
             name = \"aeronote-expanded-rule\", \
             match = {{ class = \"^({EXPANDED_APP_ID})$\" }}, \
             float = true, \
@@ -326,14 +326,14 @@ pub fn build_window_rules_lua(popover_pos: Option<(i32, i32)>) -> String {
             opaque = true, \
             no_blur = true, \
             tag = \"+nobar\", \
-            size = {{ {stu_w}, {stu_h} }} \
+            size = {{ {exp_w}, {exp_h} }} \
         }} \
         if hl.plugin and hl.plugin.hyprbars then \
             pop[\"hyprbars:no_bar\"] = true \
-            stu[\"hyprbars:no_bar\"] = true \
+            exp[\"hyprbars:no_bar\"] = true \
         end \
         hl.window_rule(pop) \
-        hl.window_rule(stu)"
+        hl.window_rule(exp)"
     )
 }
 
@@ -374,7 +374,7 @@ pub fn compute_tray_popover_pos(
     }
 }
 
-/// Installs/updates dynamic Hyprland Lua window rules for Compact Popover and Expanded Studio.
+/// Installs/updates dynamic Hyprland Lua window rules for Compact Popover and Expanded window.
 pub fn install_window_rules(popover_pos: Option<(i32, i32)>) {
     #[cfg(target_os = "linux")]
     {
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(res.pos, (3202, 1259));
         assert_eq!(res.tray_click_pos, Some((3400, 1850)));
 
-        // Collapsing from Expanded Studio when cursor is in center of screen reuses remembered tray X!
+        // Collapsing from Expanded when cursor is in center of screen reuses remembered tray X!
         let collapsed =
             compute_placement_from_data(&monitors, Some((2000, 1000)), res.tray_click_pos, false)
                 .expect("collapsed placement");
@@ -673,12 +673,12 @@ mod tests {
     fn only_compact_is_constrained_before_mapping() {
         for pos in [None, Some((3202, 1259))] {
             let lua = build_window_rules_lua(pos);
-            let (tray, studio) = lua
-                .split_once("local stu =")
-                .expect("lua rules should contain studio block");
+            let (tray, expanded) = lua
+                .split_once("local exp =")
+                .expect("lua rules should contain expanded block");
             for key in ["min_size", "max_size"] {
                 assert!(tray.contains(&format!("{key} = {{ 396, 550 }}")));
-                assert!(!studio.contains(key));
+                assert!(!expanded.contains(key));
             }
         }
         let correction = popover_size_correction(42);
@@ -689,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn lua_window_rules_cover_popover_and_expanded_studio() {
+    fn lua_window_rules_cover_popover_and_expanded() {
         let lua = build_window_rules_lua(Some((3202, 1259)));
         assert!(lua.contains("aeronote-popover"));
         assert!(lua.contains("aeronote-expanded"));

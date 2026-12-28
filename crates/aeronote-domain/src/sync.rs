@@ -15,7 +15,9 @@ pub struct SyncEntry {
     pub kind: NoteKind,
     /// Vault-relative filename (`foo.md` or `private/<uuid>.md.enc`).
     pub filename: String,
-    /// BLAKE3 digest of exact on-disk file bytes.
+    /// BLAKE3 digest of live file bytes. On a relayed tombstone with no local snapshot,
+    /// this stores the deleted revision's digest (or all zeros if unknown); over the wire,
+    /// tombstone digests are sent in `base_hash` instead.
     pub content_hash: [u8; 32],
     /// Hybrid Logical Clock timestamp of the latest revision or deletion.
     pub hlc: Hlc,

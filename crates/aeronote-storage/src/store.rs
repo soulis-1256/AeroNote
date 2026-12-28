@@ -219,13 +219,13 @@ impl VaultStorage {
         VaultWatcher::start(&self.vault_root, Arc::clone(&self.self_writes))
     }
 
-    /// Rebuilds the disposable SQLite FTS5 index entirely from on-disk `.md` files (both root
-    /// and `archive/`), migrates archived/mismatched public filenames cleanly, and reconciles
+    /// Rebuilds the disposable SQLite FTS5 index from on-disk `.md` files (in the vault root
+    /// and `archive/`), normalizes archived and mismatched public filenames, and reconciles
     /// opaque `private/*.md.enc` and attachment entries in `sync_meta` without decrypting them.
     #[allow(clippy::too_many_lines)]
     pub fn rebuild_index(&self, fallback_hlc: Hlc) -> DomainResult<usize> {
-        // Snapshot prior known filenames so we can tell whether a root `done: true` file was
-        // dragged OUT of `archive/` by the user vs. migrated from a pre-0.3.0 flat vault.
+        // Remember previously indexed paths so we can tell a note dragged out of `archive/`
+        // externally apart from a newly dropped root file whose frontmatter has `done: true`.
         let mut prev_filenames: HashMap<NoteId, String> = self.index.list_public_filenames()?;
         for entry in self.index.list_sync_entries()? {
             if entry.kind == NoteKind::PublicMd && !entry.is_deleted {
@@ -261,7 +261,7 @@ impl VaultStorage {
         // Sort deterministically so duplicate-ID resolution is repeatable across filesystems.
         md_paths.sort_by(|a, b| a.0.cmp(&b.0));
 
-        // Guard against duplicate NoteIds on disk (e.g. a legacy leftover `untitled.md`
+        // Guard against duplicate NoteIds on disk (for example, a leftover `untitled.md`
         // alongside its renamed `<slug>.md`): keep the newer revision and never let an
         // older file overwrite a newer one in arbitrary directory order.
         let mut seen_ids = HashSet::new();
@@ -309,9 +309,8 @@ impl VaultStorage {
             }
         }
 
-        // Pass 2: after all public files are indexed (so collision detection is exact),
-        // migrate legacy root `done: true` notes into `archive/` and auto-rename mismatched
-        // filenames (e.g. `l-3.md` -> `aeronote-0-2-5-or-0-3.md`) cleanly.
+        // Pass 2: once all public files are indexed (so slug collisions are accurate),
+        // move root `done: true` notes into `archive/` and normalize mismatched filenames.
         let mut logical_bump = 0u32;
         for id in &indexed_ids {
             if let Ok(mut note) = self.load_public(*id) {
@@ -720,6 +719,7 @@ impl VaultStorage {
         id: NoteId,
         filename: &str,
         hlc: Hlc,
+        deleted_hash: Option<[u8; 32]>,
     ) -> DomainResult<()> {
         if !filename.is_empty() {
             validate_synced_path(NoteKind::PublicMd, filename)?;
@@ -761,7 +761,7 @@ impl VaultStorage {
             } else {
                 live_filename.clone()
             },
-            content_hash: [0u8; 32],
+            content_hash: deleted_hash.unwrap_or_default(),
             hlc,
             is_deleted: true,
             base_snapshot: deleted_bytes.or(prev_base),
@@ -1096,7 +1096,12 @@ impl VaultStorage {
     /// Deletes a private note file (moving backup ciphertext to `.aeronote/trash/`)
     /// and records a sync tombstone preserving the deleted ciphertext snapshot so
     /// unmodified copies on paired peers delete cleanly without spurious conflicts.
-    pub fn delete_private_ciphertext(&self, id: NoteId, hlc: Hlc) -> DomainResult<()> {
+    pub fn delete_private_ciphertext(
+        &self,
+        id: NoteId,
+        hlc: Hlc,
+        deleted_hash: Option<[u8; 32]>,
+    ) -> DomainResult<()> {
         let existing_entry = self.index.get_sync_entry(id)?;
         let rel = existing_entry
             .as_ref()
@@ -1117,7 +1122,7 @@ impl VaultStorage {
             id,
             kind: NoteKind::PrivateEnc,
             filename: rel,
-            content_hash: [0u8; 32],
+            content_hash: deleted_hash.unwrap_or_default(),
             hlc,
             is_deleted: true,
             base_snapshot: deleted_bytes.or(prev_base),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deterministic README screenshot generator for AeroNote.
 #
-# Captures Expanded Studio + Compact Tray Popover from an isolated temporary vault
+# Captures Expanded window + Compact Tray Popover from an isolated temporary vault
 # (never touching ~/Documents/AeroNote, ~/.config/autostart, or any running AeroNote
 # instance) and composites them cleanly into assets/aeronote-preview.png with crisp
 # 23px rounded corners.
@@ -584,7 +584,7 @@ capture_surface_headless() {
     XDG_RUNTIME_DIR="$HEADLESS_XDG" WAYLAND_DISPLAY="$HEADLESS_WAYLAND" SWAYSOCK="$HEADLESS_SWAYSOCK" \
       swaymsg "seat - cursor set 2 2" >/dev/null 2>&1 || true
 
-    # Capture full headless output; works identically for xdg_toplevel (Studio) AND
+    # Capture full headless output; works identically for xdg_toplevel (Expanded) AND
     # wlr-layer-shell (Compact), and automatically waits until pixels actually render.
     if ! XDG_RUNTIME_DIR="$HEADLESS_XDG" WAYLAND_DISPLAY="$HEADLESS_WAYLAND" \
          grim "$full_png" 2>/dev/null; then
@@ -728,25 +728,25 @@ PY
 echo "Capturing AeroNote preview screenshots (backend=$BACKEND, surface=$SURFACE_HEX, frame=$FRAME_HEX, bg=$BG_HEX)..."
 
 if [[ "$BACKEND" == "hyprland" ]]; then
-  capture_surface_hyprland "Full" "--expanded" "studio"
+  capture_surface_hyprland "Full" "--expanded" "expanded"
   capture_surface_hyprland "Compact" "" "compact"
 else
   start_headless_sway
-  capture_surface_headless "Full" "--expanded" "studio" 1080 700
+  capture_surface_headless "Full" "--expanded" "expanded" 1080 700
   capture_surface_headless "Compact" "" "compact" 396 550
 fi
 
 mkdir -p "$(dirname "$OUTPUT_PATH")"
 
-# Composite Expanded Studio (left) + Compact Popover (right) onto the Folio dark canvas,
+# Composite Expanded window (left) + Compact Popover (right) onto the Folio dark canvas,
 # masking each window to its exact 23px rounded frame with 4x4 supersampled anti-aliasing
 # so desktop wallpaper never bleeds into the rounded window corners.
-python3 - "$TMP_DIR/studio.png" "$TMP_DIR/compact.png" "$OUTPUT_PATH" "$BG_HEX" "$FRAME_HEX" "$SURFACE_HEX" <<'PY'
+python3 - "$TMP_DIR/expanded.png" "$TMP_DIR/compact.png" "$OUTPUT_PATH" "$BG_HEX" "$FRAME_HEX" "$SURFACE_HEX" <<'PY'
 import math
 import subprocess
 import sys
 
-studio_path, compact_path, out_path, bg_hex, frame_hex, surface_hex = sys.argv[1:7]
+expanded_path, compact_path, out_path, bg_hex, frame_hex, surface_hex = sys.argv[1:7]
 
 def parse_hex(h: str) -> tuple[int, int, int]:
     h = h.lstrip("#")
@@ -848,7 +848,7 @@ def clean_rounded_window(w: int, h: int, buf: bytearray, logical_w: float) -> by
     return out
 
 
-sw, sh, sbuf = decode_rgba(studio_path)
+sw, sh, sbuf = decode_rgba(expanded_path)
 cw, ch, cbuf = decode_rgba(compact_path)
 
 s_clean = clean_rounded_window(sw, sh, sbuf, 1080.0)

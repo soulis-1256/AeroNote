@@ -39,19 +39,19 @@ use crate::views::{
     handle_dropped_paths, handle_editor_paste, has_preview_selection, icon_btn_tip,
     icon_btn_tip_side, install_editor_keystroke_interceptor, orbit_icon, orbit_mark,
     pick_and_attach_images, preview_selected_text, px_to_i16, render_bulk_bar,
-    render_editor_tag_chip, render_inline_conflict_preview, render_markdown_preview,
-    render_mode_toggle, render_resize_handles, render_resolve_conflict_bar,
-    render_selectable_preview_title, render_studio_collection_tabs, render_toast,
+    render_editor_tag_chip, render_expanded_collection_tabs, render_inline_conflict_preview,
+    render_markdown_preview, render_mode_toggle, render_resize_handles,
+    render_resolve_conflict_bar, render_selectable_preview_title, render_toast,
     sync_smooth_caret_theme, update_editor_theme,
 };
 use crate::windows::WindowController;
 
-/// Centered Expanded Studio view (`1080 × 700 px`, min `850 × 550 px`) — sharing the exact same `Entity<AppStore>` as the Compact Tray Popover.
+/// Expanded window view (`1080 × 700 px`, min `850 × 550 px`), sharing the exact same `Entity<AppStore>` as the Compact Tray Popover.
 ///
 /// Enforces the **Expanded Body-Only Vertical Scrolling Invariant**:
 /// the Orbit rail, horizontal Notes Shelf, Inspector column, Title header, and Formatting strip
 /// remain strictly pinned; ONLY the Markdown document body scrolls vertically.
-pub struct StudioView {
+pub struct ExpandedView {
     store: Entity<AppStore>,
     focus_handle: FocusHandle,
     search_input: Entity<InputState>,
@@ -77,21 +77,21 @@ pub struct StudioView {
     _subscriptions: Vec<Subscription>,
 }
 
-impl std::fmt::Debug for StudioView {
+impl std::fmt::Debug for ExpandedView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StudioView")
+        f.debug_struct("ExpandedView")
             .field("synced_revision", &self.synced_revision)
             .finish_non_exhaustive()
     }
 }
 
-impl Focusable for StudioView {
+impl Focusable for ExpandedView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl MiddleScrollHost for StudioView {
+impl MiddleScrollHost for ExpandedView {
     fn middle_scroll_mut(&mut self) -> &mut Option<MiddleScroll> {
         &mut self.middle_scroll
     }
@@ -105,8 +105,8 @@ impl MiddleScrollHost for StudioView {
     }
 }
 
-impl StudioView {
-    /// Creates a new Centered Expanded Studio bound to the single shared `Entity<AppStore>`.
+impl ExpandedView {
+    /// Creates a new Expanded window view bound to the single shared `Entity<AppStore>`.
     #[allow(clippy::too_many_lines)]
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (
@@ -158,7 +158,7 @@ impl StudioView {
         });
         let body_editor = create_markdown_editor(dark, &initial_body, window, cx);
         let editor_scroll =
-            install_editor_scrollbar(&body_editor, "studio-editor-scrollbar", &store, cx);
+            install_editor_scrollbar(&body_editor, "expanded-editor-scrollbar", &store, cx);
         let modal_inputs = ModalInputs::new(&device_name, &store, window, cx);
 
         let mut subscriptions = Vec::new();
@@ -653,6 +653,9 @@ impl StudioView {
                 } else {
                     "AI Assistant (MCP)"
                 }),
+                NavDestination::Settings if self.store.read(cx).update_available() => {
+                    SharedString::from("Settings · Update available")
+                }
                 NavDestination::Settings => SharedString::from("Settings"),
             };
             let badge_color = match dest {
@@ -669,6 +672,9 @@ impl StudioView {
                     }),
                     _ => None,
                 },
+                NavDestination::Settings if self.store.read(cx).update_available() => {
+                    Some(if active { theme.on_accent } else { theme.good })
+                }
                 NavDestination::Mcp if mcp_running => {
                     Some(if active { theme.on_accent } else { theme.good })
                 }
@@ -806,8 +812,8 @@ impl StudioView {
         };
 
         div()
-            .id("studio-orbit-rail")
-            .debug_selector(|| "studio-orbit-rail".to_owned())
+            .id("expanded-orbit-rail")
+            .debug_selector(|| "expanded-orbit-rail".to_owned())
             .w(px(74.0))
             .h_full()
             .py(px(16.0))
@@ -933,8 +939,8 @@ impl StudioView {
             .justify_center()
             .px(px(if narrow { 4.0 } else { 8.0 }))
             .child(ExpressiveSearchBar {
-                id: ElementId::from("studio-search"),
-                debug_selector: Some("studio-search-pill"),
+                id: ElementId::from("expanded-search"),
+                debug_selector: Some("expanded-search-pill"),
                 input: self.search_input.clone(),
                 store: self.store.clone(),
                 height: 38.0,
@@ -943,7 +949,7 @@ impl StudioView {
                 focused: search_focused,
                 has_query: query_non_empty,
                 shortcut_hint: show_shortcut_hint.then_some("Ctrl+K"),
-                clear_id: "studio-clear-search",
+                clear_id: "expanded-clear-search",
                 on_clear: Rc::new(move |_, _, cx| {
                     store_clear_q.update(cx, |s, cx| s.set_search_query(String::new(), cx));
                 }),
@@ -981,7 +987,7 @@ impl StudioView {
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon_btn_tip(
-                    "studio-multi-btn",
+                    "expanded-multi-btn",
                     "select",
                     "Select multiple notes",
                     34.0,
@@ -993,8 +999,8 @@ impl StudioView {
                 ))
                 .child(if let Some(tag) = active_tag.clone() {
                     div()
-                        .id("studio-active-tag-chip")
-                        .debug_selector(|| "studio-active-tag-chip".to_owned())
+                        .id("expanded-active-tag-chip")
+                        .debug_selector(|| "expanded-active-tag-chip".to_owned())
                         .h(px(30.0))
                         .max_w(px(if narrow { 96.0 } else { 136.0 }))
                         .overflow_hidden()
@@ -1024,7 +1030,7 @@ impl StudioView {
                         .into_any_element()
                 } else {
                     self.modal_inputs.menus.filter.wrap(icon_btn_tip(
-                        "studio-tag-filter-btn",
+                        "expanded-tag-filter-btn",
                         "filter",
                         state.dialog.is_none().then_some("Filter by tag"),
                         34.0,
@@ -1068,7 +1074,7 @@ impl StudioView {
             })
             .child(
                 div()
-                    .debug_selector(|| "studio-brand-title".to_owned())
+                    .debug_selector(|| "expanded-brand-title".to_owned())
                     .font_family(FONT_BRAND)
                     .text_size(px(if narrow { 26.0 } else { 32.0 }))
                     .line_height(px(34.0))
@@ -1084,7 +1090,7 @@ impl StudioView {
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .child(render_studio_collection_tabs(
+                    .child(render_expanded_collection_tabs(
                         &self.store,
                         tab,
                         !all_notes.is_empty(),
@@ -1107,7 +1113,7 @@ impl StudioView {
                         .flex_none()
                         .child(
                             div()
-                                .id("studio-shelf-prev")
+                                .id("expanded-shelf-prev")
                                 .w(px(32.0))
                                 .h(px(32.0))
                                 .rounded_full()
@@ -1138,7 +1144,7 @@ impl StudioView {
                         )
                         .child(
                             div()
-                                .id("studio-shelf-next")
+                                .id("expanded-shelf-next")
                                 .w(px(32.0))
                                 .h(px(32.0))
                                 .rounded_full()
@@ -1177,7 +1183,7 @@ impl StudioView {
                 div()
                     .ml(px(if narrow { 2.0 } else { 8.0 }))
                     .child(icon_btn_tip(
-                        "studio-close-btn",
+                        "expanded-close-btn",
                         "close",
                         "Hide to tray",
                         34.0,
@@ -1192,7 +1198,7 @@ impl StudioView {
             );
 
         let mut tiles_strip = div()
-            .id("studio-shelf-tiles")
+            .id("expanded-shelf-tiles")
             .w_full()
             .h(px(112.0))
             .overflow_x_scroll()
@@ -1300,7 +1306,7 @@ impl StudioView {
             }
 
             let tile = div()
-                .id(("studio-tile", idx))
+                .id(("expanded-tile", idx))
                 .w(px(tile_w))
                 .h_full()
                 .flex_none()
@@ -1389,8 +1395,8 @@ impl StudioView {
 
         let shelf_scope_key = (usize::from(state.in_vault) << 1) | (tab as usize);
         div()
-            .id("studio-notes-shelf")
-            .debug_selector(|| "studio-notes-shelf".to_owned())
+            .id("expanded-notes-shelf")
+            .debug_selector(|| "expanded-notes-shelf".to_owned())
             .w_full()
             .pt(px(18.0))
             .pb(px(8.0))
@@ -1413,12 +1419,12 @@ impl StudioView {
                         &self.shelf_scroll,
                     ))
                     .child(OrbitHorizontalScrollbar::new(
-                        "studio-shelf-scrollbar",
+                        "expanded-shelf-scrollbar",
                         &self.shelf_scroll,
                         theme,
                     ))
                     .with_animation(
-                        ("studio-shelf-tab", shelf_scope_key),
+                        ("expanded-shelf-tab", shelf_scope_key),
                         entrance(190),
                         |el, t| el.relative().top(px(6.0 * (1.0 - t))).opacity(t),
                     ),
@@ -1426,7 +1432,7 @@ impl StudioView {
             .into_any_element()
     }
 
-    /// Main Expanded Studio `.oBody`:
+    /// Main Expanded view `.oBody`:
     /// - Left Inspector Column (pinned, NEVER scrolls, NO vertical border)
     /// - Right Document Canvas:
     ///   - Pinned Title header
@@ -1459,7 +1465,7 @@ impl StudioView {
         let canvas = self.render_document_canvas(&note, mode, theme, window, cx);
 
         div()
-            .id("studio-editor-split")
+            .id("expanded-editor-split")
             .flex_1()
             .min_h_0()
             .w_full()
@@ -1726,8 +1732,8 @@ impl StudioView {
             .child(if is_private { "Copy" } else { "Export" });
 
         div()
-            .id("studio-inspector")
-            .debug_selector(|| "studio-inspector".to_owned())
+            .id("expanded-inspector")
+            .debug_selector(|| "expanded-inspector".to_owned())
             .w(px(196.0))
             .h_full()
             .overflow_hidden()
@@ -1842,8 +1848,8 @@ impl StudioView {
         // title directly at the top of the scrollable reading area so long titles are never cut off).
         let edit_title_header = (mode == EditorViewMode::Edit).then(|| {
             div()
-                .id("studio-title-header")
-                .debug_selector(|| "studio-title-header".to_owned())
+                .id("expanded-title-header")
+                .debug_selector(|| "expanded-title-header".to_owned())
                 .w_full()
                 .pb(px(6.0))
                 .mb(px(4.0))
@@ -1883,8 +1889,8 @@ impl StudioView {
                 let select_hi = theme.select;
                 let accent_hi = theme.accent;
                 let mut row = div()
-                    .id("studio-format-strip")
-                    .debug_selector(|| "studio-format-strip".to_owned())
+                    .id("expanded-format-strip")
+                    .debug_selector(|| "expanded-format-strip".to_owned())
                     .p(px(5.0))
                     .rounded_full()
                     .bg(theme.soft)
@@ -1929,7 +1935,7 @@ impl StudioView {
                         let st = self.store.clone();
                         row = row.child(
                             div()
-                                .id(("studio-fmt-btn", idx))
+                                .id(("expanded-fmt-btn", idx))
                                 .w(px(32.0))
                                 .h(px(30.0))
                                 .rounded_full()
@@ -1971,7 +1977,7 @@ impl StudioView {
                     .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line))
                     .child(
                         div()
-                            .id("studio-fmt-btn-image")
+                            .id("expanded-fmt-btn-image")
                             .w(px(32.0))
                             .h(px(30.0))
                             .rounded_full()
@@ -2010,8 +2016,8 @@ impl StudioView {
             let drop_store = self.store.clone();
             autoscroll::enable(
                 div()
-                    .id("studio-body-scroll")
-                    .debug_selector(|| "studio-body-scroll".to_owned())
+                    .id("expanded-body-scroll")
+                    .debug_selector(|| "expanded-body-scroll".to_owned())
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -2056,8 +2062,8 @@ impl StudioView {
             .into_any_element()
         } else {
             let preview_title = div()
-                .id("studio-title-header")
-                .debug_selector(|| "studio-title-header".to_owned())
+                .id("expanded-title-header")
+                .debug_selector(|| "expanded-title-header".to_owned())
                 .w_full()
                 .pt(px(4.0))
                 .pb(px(12.0))
@@ -2094,8 +2100,8 @@ impl StudioView {
 
             let store_preview_ctx = self.store.clone();
             div()
-                .id("studio-body-scroll")
-                .debug_selector(|| "studio-body-scroll".to_owned())
+                .id("expanded-body-scroll")
+                .debug_selector(|| "expanded-body-scroll".to_owned())
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -2119,7 +2125,7 @@ impl StudioView {
         };
 
         div()
-            .id("studio-document-canvas")
+            .id("expanded-document-canvas")
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -2127,12 +2133,12 @@ impl StudioView {
             .flex()
             .flex_col()
             .when_some(edit_title_header, ParentElement::child)
-            .child(reveal(("studio-mode", mode as usize), body_viewport))
+            .child(reveal(("expanded-mode", mode as usize), body_viewport))
             .when_some(format_strip, ParentElement::child)
             .into_any_element()
     }
 
-    /// Fixed draggable top header for non-notes Studio panels (Wi-Fi Sync, MCP, Settings).
+    /// Fixed draggable top header for non-notes panels (Sync, MCP, Settings).
     fn render_panel_page(&self, title: &str, body: AnyElement, theme: &OrbitTheme) -> AnyElement {
         let store_back = self.store.clone();
         div()
@@ -2159,7 +2165,7 @@ impl StudioView {
                         window.start_window_move();
                     })
                     .child(icon_btn_tip(
-                        "studio-panel-back",
+                        "expanded-panel-back",
                         "left",
                         "Back to Notes (Esc)",
                         34.0,
@@ -2181,7 +2187,7 @@ impl StudioView {
                             .child(title.to_owned()),
                     )
                     .child(icon_btn_tip(
-                        "studio-panel-close-btn",
+                        "expanded-panel-close-btn",
                         "close",
                         "Hide to tray",
                         34.0,
@@ -2199,7 +2205,7 @@ impl StudioView {
     }
 }
 
-impl Render for StudioView {
+impl Render for ExpandedView {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inputs_from_store(window, cx);
@@ -2238,7 +2244,7 @@ impl Render for StudioView {
             self.new_note_morph = Transition::default();
             0.0
         };
-        let new_note_spec = build_studio_new_note_spec(
+        let new_note_spec = build_expanded_new_note_spec(
             &self.store,
             &theme,
             narrow && !empty,
@@ -2262,7 +2268,7 @@ impl Render for StudioView {
 
         let workspace: AnyElement = match nav {
             NavDestination::Notes => div()
-                .id("studio-notes-workspace")
+                .id("expanded-notes-workspace")
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
@@ -2317,7 +2323,7 @@ impl Render for StudioView {
         let tooltip_overlay = render_orbit_tooltip(&theme, active_dialog.is_some(), window, cx);
 
         div()
-            .id("aeronote-studio-root")
+            .id("aeronote-expanded-root")
             .track_focus(&self.focus_handle)
             .capture_any_mouse_down(|_, window, cx| {
                 dismiss_window_tooltip(window, cx);
@@ -2343,7 +2349,7 @@ impl Render for StudioView {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(reveal(("studio-page", nav as usize), workspace)),
+                    .child(reveal(("expanded-page", nav as usize), workspace)),
             )
             .children(render_resize_handles())
             .when_some(new_note_overlay, ParentElement::child)
@@ -2369,7 +2375,7 @@ impl Render for StudioView {
     }
 }
 
-fn build_studio_new_note_spec(
+fn build_expanded_new_note_spec(
     store: &Entity<AppStore>,
     theme: &OrbitTheme,
     narrow: bool,
@@ -2384,8 +2390,8 @@ fn build_studio_new_note_spec(
     let st_alt = store.clone();
 
     MorphingSplitButtonSpec {
-        primary_id: SharedString::from("studio-new-note-btn"),
-        toggle_id: SharedString::from("studio-new-note-menu"),
+        primary_id: SharedString::from("expanded-new-note-btn"),
+        toggle_id: SharedString::from("expanded-new-note-menu"),
         primary_icon: "plus",
         primary_label: (!narrow || open || time > 0.0).then(|| SharedString::from("New note")),
         primary_tooltip: Some("New note (Ctrl+N)"),
@@ -2412,7 +2418,7 @@ fn build_studio_new_note_spec(
         }),
         items: vec![
             MorphMenuItem {
-                id: SharedString::from("studio-menu-new-checklist"),
+                id: SharedString::from("expanded-menu-new-checklist"),
                 icon: "tasks",
                 label: SharedString::from("New checklist"),
                 fg_override: None,
@@ -2422,7 +2428,7 @@ fn build_studio_new_note_spec(
                 }),
             },
             MorphMenuItem {
-                id: SharedString::from("studio-menu-new-private"),
+                id: SharedString::from("expanded-menu-new-private"),
                 icon: if private { "file" } else { "lock" },
                 label: SharedString::from(if private {
                     "New regular note"

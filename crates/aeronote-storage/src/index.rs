@@ -892,7 +892,7 @@ mod tests {
     use super::parse_peer_name_from_conflict_filename;
 
     #[test]
-    fn parses_peer_name_from_tagged_and_legacy_conflict_filenames() {
+    fn parses_peer_name_from_conflict_filenames() {
         assert_eq!(
             parse_peer_name_from_conflict_filename(
                 "test2 (conflict aeronote-android-2026-12-15-7a4262).md"

@@ -81,6 +81,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Core workspace tests (Windows)
         run: cargo test --workspace --exclude aeronote-desktop --locked
+      - name: Desktop update and backup tests (Windows)
+        run: cargo test --locked -p aeronote-desktop --bin aeronote update::tests
 
   android-check:
     name: Android Kotlin Compile & Unit Tests

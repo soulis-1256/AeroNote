@@ -256,7 +256,7 @@ pub struct NoteSummary {
     pub task_total: usize,
     /// Up to 2 inline checklist items for Orbit card previews.
     pub task_previews: Vec<ChecklistItem>,
-    /// Orbit color tile index (`0..5`).
+    /// OKLCH hue slot (`0..=255`) rendered as the note card background color.
     pub color_index: u8,
     /// Original note ID if this is a conflict copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]

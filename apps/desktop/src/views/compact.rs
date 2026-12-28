@@ -45,7 +45,7 @@ use crate::views::{
 use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, WindowController};
 
 /// Compact Tray Popover view (`396 × 550 px`) sharing the single `Entity<AppStore>` with
-/// the Centered Expanded Studio window.
+/// the Expanded window.
 pub struct CompactView {
     store: Entity<AppStore>,
     focus_handle: FocusHandle,
@@ -680,6 +680,7 @@ impl CompactView {
         let store_sync = self.store.clone();
         let store_mcp = self.store.clone();
         let store_settings = self.store.clone();
+        let update_available = store_settings.read(cx).update_available();
 
         let idle_btn_bg = if vault_unlocked {
             theme.surface.opacity(0.68)
@@ -885,10 +886,18 @@ impl CompactView {
                 .child(icon_btn_tip(
                     "compact-nav-settings",
                     "settings",
-                    "Settings",
+                    if update_available {
+                        "Settings · Update available"
+                    } else {
+                        "Settings"
+                    },
                     34.0,
                     16.0,
-                    theme.ink,
+                    if update_available {
+                        theme.good
+                    } else {
+                        theme.ink
+                    },
                     Some(idle_btn_bg),
                     theme.soft,
                     move |_, _, cx| {
@@ -900,9 +909,9 @@ impl CompactView {
                 ))
             })
             .child(icon_btn_tip(
-                "compact-expand-studio",
+                "compact-expand-window",
                 "expand",
-                "Switch to full window (Ctrl+E)",
+                "Switch to expanded window (Ctrl+E)",
                 34.0,
                 16.0,
                 theme.ink,
@@ -1484,7 +1493,7 @@ impl CompactView {
                     .child(icon_btn_tip(
                         "compact-ed-expand",
                         "expand",
-                        "Switch to full window (Ctrl+E)",
+                        "Switch to expanded window (Ctrl+E)",
                         32.0,
                         15.0,
                         theme.ink,

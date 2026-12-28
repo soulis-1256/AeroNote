@@ -14,7 +14,7 @@ use gpui::{
 pub enum MorphDirection {
     /// Expands upward from a bottom-anchored floating button (Compact New Note FAB).
     Up,
-    /// Expands downward from a top-bar or inline row button (Studio New Note, Sync peer button).
+    /// Expands downward from a top-bar or inline row button (Expanded New Note, Sync peer button).
     Down,
 }
 
@@ -33,7 +33,7 @@ pub struct MorphMenuItem {
 
 /// Shared configuration for the Orbit `MorphingSplitButton` super-component used by:
 /// - Compact Popover floating New Note FAB (`Up`)
-/// - Expanded Studio top-right New Note split button (`Down`)
+/// - Expanded top-right New Note split button (`Down`)
 /// - LAN Sync paired-device Sync / Unpair split button (`Down`)
 pub struct MorphingSplitButtonSpec {
     pub primary_id: SharedString,

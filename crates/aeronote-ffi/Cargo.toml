@@ -21,6 +21,7 @@ bindgen-cli = ["uniffi/cli"]
 
 [dependencies]
 aeronote-app.workspace = true
+aeronote-update.workspace = true
 aeronote-domain.workspace = true
 aeronote-crypto.workspace = true
 aeronote-sync.workspace = true

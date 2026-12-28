@@ -164,16 +164,33 @@ mod tests {
             }
         }
 
-        fn state_fingerprint(&self) -> Vec<(NoteId, bool, [u8; 32])> {
+        fn state_fingerprint(&self) -> Vec<(NoteId, Option<[u8; 32]>)> {
             let mut out: Vec<_> = self
                 .entries
                 .lock()
                 .expect("lock")
                 .values()
-                .map(|e| (e.id, e.is_deleted, e.content_hash))
+                .map(|e| (e.id, (!e.is_deleted).then_some(e.content_hash)))
                 .collect();
-            out.sort_by_key(|(id, _, _)| *id);
+            out.sort_by_key(|(id, _)| *id);
             out
+        }
+
+        fn live_text(&self, id: NoteId) -> Option<String> {
+            let entry = self.get_sync_entry(id).expect("entry")?;
+            if entry.is_deleted {
+                return None;
+            }
+            let bytes = self.read_file_bytes(&entry.filename).expect("live file");
+            if entry.kind == NoteKind::PublicMd {
+                Some(
+                    self.parse(&bytes, &entry.filename)
+                        .expect("valid note")
+                        .body,
+                )
+            } else {
+                Some(String::from_utf8(bytes).expect("synthetic ciphertext"))
+            }
         }
 
         fn all_live_bytes(&self) -> Vec<Vec<u8>> {
@@ -182,7 +199,16 @@ mod tests {
             entries
                 .values()
                 .filter(|e| !e.is_deleted)
-                .filter_map(|e| files.get(&e.filename).cloned())
+                .map(|e| {
+                    let bytes = files.get(&e.filename).expect("live entry must have a file");
+                    assert_eq!(
+                        blake3::hash(bytes).as_bytes(),
+                        &e.content_hash,
+                        "{}",
+                        e.filename
+                    );
+                    bytes.clone()
+                })
                 .collect()
         }
     }
@@ -244,12 +270,12 @@ mod tests {
         }
 
         fn next_hlc(&self) -> Hlc {
-            let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap_or(1_700_000_000_000);
+            let now_ms = 1_700_000_000_000;
             self.clock.lock().expect("lock").tick(now_ms)
         }
 
         fn receive_hlc(&self, remote: Hlc) -> Hlc {
-            let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap_or(1_700_000_000_000);
+            let now_ms = 1_700_000_000_000;
             self.clock.lock().expect("lock").receive(now_ms, remote)
         }
 
@@ -320,6 +346,7 @@ mod tests {
             kind: NoteKind,
             filename: &str,
             hlc: Hlc,
+            deleted_hash: Option<[u8; 32]>,
             _source_peer: Option<&PeerId>,
         ) -> DomainResult<()> {
             let deleted_bytes = self.files.lock().expect("lock").remove(filename);
@@ -331,7 +358,7 @@ mod tests {
                     id,
                     kind,
                     filename: filename.to_owned(),
-                    content_hash: [0u8; 32],
+                    content_hash: deleted_hash.unwrap_or_default(),
                     hlc,
                     is_deleted: true,
                     base_snapshot: deleted_bytes.or(prev_base),
@@ -376,15 +403,13 @@ mod tests {
             let r_entry = b_map.get(&id);
             let l_bytes = l_entry
                 .filter(|e| !e.is_deleted)
-                .and_then(|e| a.read_file_bytes(&e.filename).ok());
+                .map(|e| a.read_file_bytes(&e.filename).expect("live file on a"));
             let r_bytes = r_entry
                 .filter(|e| !e.is_deleted)
-                .and_then(|e| b.read_file_bytes(&e.filename).ok());
+                .map(|e| b.read_file_bytes(&e.filename).expect("live file on b"));
 
             let next_hlc = a.next_hlc();
-            let remote_base_hash = r_entry
-                .and_then(|e| e.base_snapshot.as_deref())
-                .map(|b| *blake3::hash(b).as_bytes());
+            let remote_base_hash = r_entry.and_then(merge::snapshot_hash);
             let outcome = reconcile_note(
                 l_entry.map(|e| (e, l_bytes.as_deref())),
                 r_entry.map(|e| (e, r_bytes.as_deref())),
@@ -413,8 +438,15 @@ mod tests {
                 ReconcileOutcome::PushLocal => {
                     if let Some(l) = l_entry {
                         if l.is_deleted {
-                            b.apply_synced_delete(l.id, l.kind, &l.filename, l.hlc, None)
-                                .expect("del b");
+                            b.apply_synced_delete(
+                                l.id,
+                                l.kind,
+                                &l.filename,
+                                l.hlc,
+                                merge::snapshot_hash(l),
+                                None,
+                            )
+                            .expect("del b");
                         } else if let Some(ref bytes) = l_bytes {
                             let mut u = l.clone();
                             u.base_snapshot = Some(bytes.clone());
@@ -460,7 +492,7 @@ mod tests {
                         .map_or((NoteKind::PublicMd, String::new()), |e| {
                             (e.kind, e.filename.clone())
                         });
-                    a.apply_synced_delete(id, kind, &filename, hlc, None)
+                    a.apply_synced_delete(id, kind, &filename, hlc, remote_base_hash, None)
                         .expect("del a");
                 }
                 ReconcileOutcome::CleanMerge {
@@ -570,11 +602,25 @@ mod tests {
                             )
                             .expect("accept b");
                         }
-                        PrimaryAfterConflict::DeleteOriginal { hlc } => {
-                            a.apply_synced_delete(id, orig_kind, &orig_filename, hlc, None)
-                                .expect("del a");
-                            b.apply_synced_delete(id, orig_kind, &orig_filename, hlc, None)
-                                .expect("del b");
+                        PrimaryAfterConflict::DeleteOriginal { hlc, deleted_hash } => {
+                            a.apply_synced_delete(
+                                id,
+                                orig_kind,
+                                &orig_filename,
+                                hlc,
+                                deleted_hash,
+                                None,
+                            )
+                            .expect("del a");
+                            b.apply_synced_delete(
+                                id,
+                                orig_kind,
+                                &orig_filename,
+                                hlc,
+                                deleted_hash,
+                                None,
+                            )
+                            .expect("del b");
                         }
                     }
                 }
@@ -595,12 +641,17 @@ mod tests {
             .await
             .expect("start node B");
 
-        // Wait briefly for direct local IP sockets to bind
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let addrs_a = node_a.direct_addrs();
-        let addrs_b = node_b.direct_addrs();
-        assert_ne!(addrs_a.len(), 0);
-        assert_ne!(addrs_b.len(), 0);
+        let (addrs_a, addrs_b) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let (a, b) = (node_a.direct_addrs(), node_b.direct_addrs());
+                if !a.is_empty() && !b.is_empty() {
+                    break (a, b);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("QUIC endpoints ready");
 
         // 1. Zero-Trust rejection before pairing
         let unpaired_res = node_a
@@ -730,13 +781,11 @@ mod tests {
             peer: usize,
             note_slot: usize,
             line_idx: usize,
-            token: u16,
             tag_idx: u8,
         },
         EditPrivate {
             peer: usize,
             note_slot: usize,
-            token: u16,
         },
         DeleteNote {
             peer: usize,
@@ -751,20 +800,18 @@ mod tests {
 
     fn arb_fuzz_op() -> impl Strategy<Value = FuzzOp> {
         prop_oneof![
-            4 => (0usize..3, 0usize..3, 0usize..4, 1u16..500, 0u8..5).prop_map(
-                |(peer, note_slot, line_idx, token, tag_idx)| FuzzOp::EditPublic {
+            4 => (0usize..3, 0usize..3, 0usize..4, 0u8..5).prop_map(
+                |(peer, note_slot, line_idx, tag_idx)| FuzzOp::EditPublic {
                     peer,
                     note_slot,
                     line_idx,
-                    token,
                     tag_idx,
                 }
             ),
-            2 => (0usize..3, 0usize..2, 1u16..500).prop_map(|(peer, note_slot, token)| {
+            2 => (0usize..3, 0usize..2).prop_map(|(peer, note_slot)| {
                 FuzzOp::EditPrivate {
                     peer,
                     note_slot,
-                    token,
                 }
             }),
             1 => (0usize..3, 0usize..3, any::<bool>()).prop_map(|(peer, note_slot, private)| {
@@ -778,8 +825,6 @@ mod tests {
         ]
     }
 
-    // Phase 3 Exit Gate: 1,200+ randomized offline/partition/conflict/delete/locked-vault runs
-    // asserting 100% convergence across all peers and zero silent data loss!
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(1200))]
 
@@ -796,27 +841,22 @@ mod tests {
             let priv_ids = [NoteId::new_v7(), NoteId::new_v7()];
             let tag_vocab = ["work", "linux", "travel", "ideas", "books"];
 
-            // Track latest surviving tokens per peer so we verify no concurrent un-deleted write vanishes silently
-            let mut created_any_token = false;
-
-            for op in ops {
+            // Every edit writes a unique token. A token may only disappear if a peer that
+            // actually saw it overwrites or deletes it; sync alone must never drop an edit.
+            let mut expected = HashSet::new();
+            for (token, op) in ops.into_iter().enumerate() {
                 match op {
-                    FuzzOp::EditPublic { peer, note_slot, line_idx, token, tag_idx } => {
+                    FuzzOp::EditPublic { peer, note_slot, line_idx, tag_idx } => {
                         let id = pub_ids[note_slot];
                         let fname = format!("note-{note_slot}.md");
-                        let existing_body = peers[peer]
-                            .read_file_bytes(&fname)
-                            .ok()
-                            .and_then(|raw| peers[peer].parse(&raw, &fname).ok())
-                            .map_or_else(
-                                || "L0\nL1\nL2\nL3\n".to_owned(),
-                                |doc| doc.body,
-                            );
+                        let existing_body = peers[peer].live_text(id).unwrap_or_default();
                         let mut lines: Vec<String> = existing_body.lines().map(ToOwned::to_owned).collect();
                         while lines.len() < 4 {
                             lines.push(format!("L{}", lines.len()));
                         }
+                        expected.remove(&lines[line_idx]);
                         lines[line_idx] = format!("L{line_idx}-P{peer}-T{token}");
+                        expected.insert(lines[line_idx].clone());
                         let new_body = format!("{}\n", lines.join("\n"));
                         peers[peer].write_public_doc(
                             id,
@@ -825,13 +865,15 @@ mod tests {
                             vec![tag_vocab[usize::from(tag_idx)].to_owned()],
                             &new_body,
                         );
-                        created_any_token = true;
                     }
-                    FuzzOp::EditPrivate { peer, note_slot, token } => {
+                    FuzzOp::EditPrivate { peer, note_slot } => {
                         let id = priv_ids[note_slot];
-                        let cipher = format!("ANENC\x01CIPHER-P{peer}-S{note_slot}-T{token}").into_bytes();
-                        peers[peer].write_private_ciphertext(id, cipher);
-                        created_any_token = true;
+                        if let Some(old) = peers[peer].live_text(id) {
+                            expected.remove(&old);
+                        }
+                        let cipher = format!("ANENC\x01CIPHER-P{peer}-S{note_slot}-T{token}");
+                        expected.insert(cipher.clone());
+                        peers[peer].write_private_ciphertext(id, cipher.into_bytes());
                     }
                     FuzzOp::DeleteNote { peer, note_slot, private } => {
                         let id = if private {
@@ -839,7 +881,13 @@ mod tests {
                         } else {
                             pub_ids[note_slot]
                         };
-                        peers[peer].delete_local(id);
+                        if let Some(old) = peers[peer].live_text(id) {
+                            for line in old.lines() {
+                                expected.remove(line);
+                            }
+                            // Only delete notes that currently exist on this peer.
+                            peers[peer].delete_local(id);
+                        }
                     }
                     FuzzOp::SyncPair { a, b } => {
                         if a != b {
@@ -872,7 +920,13 @@ mod tests {
             prop_assert_eq!(&b0, &b1);
             prop_assert_eq!(&b1, &b2);
 
-            let _ = created_any_token;
+            // Convergence alone would still pass if every peer dropped the same edit.
+            let actual: HashSet<_> = b0.iter()
+                .flat_map(|bytes| std::str::from_utf8(bytes).expect("test data").lines())
+                .collect();
+            for marker in expected {
+                prop_assert!(actual.contains(marker.as_str()), "lost edit: {}", marker);
+            }
         }
     }
 }

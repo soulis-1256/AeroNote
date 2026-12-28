@@ -5,6 +5,8 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +17,7 @@ import app.aeronote.ffi.FfiChecklistItem
 import app.aeronote.ffi.FfiNoteFilter
 import app.aeronote.ffi.FfiNoteScope
 import app.aeronote.ffi.FfiNoteSummary
+import app.aeronote.ui.theme.noteTileArgb
 
 /** The launcher only receives active public notes, even while the vault is open. */
 class NotesWidget : AppWidgetProvider() {
@@ -42,10 +45,6 @@ class NotesWidget : AppWidgetProvider() {
 
     companion object {
         private const val ROW = "app.aeronote.widget.ROW"
-        private val tiles = intArrayOf(
-            R.drawable.widget_tile_0, R.drawable.widget_tile_1, R.drawable.widget_tile_2,
-            R.drawable.widget_tile_3, R.drawable.widget_tile_4,
-        )
 
         @Suppress("DEPRECATION") // Bundle.getParcelableArrayList is also needed on API 31–32.
         suspend fun refresh(app: AeroNoteApplication, task: Intent? = null) {
@@ -146,8 +145,6 @@ class NotesWidget : AppWidgetProvider() {
             return views
         }
 
-        private fun tile(note: FfiNoteSummary) = tiles[note.colorIndex.toInt() % tiles.size]
-
         private fun card(
             context: Context, note: FfiNoteSummary, preview: Boolean, showTasks: Boolean, legacy: Intent?,
         ): RemoteViews {
@@ -158,8 +155,20 @@ class NotesWidget : AppWidgetProvider() {
                 note.pinned -> context.getString(R.string.widget_pinned)
                 else -> ""
             }
+            val hueIndex = note.colorIndex.toInt()
             return RemoteViews(context.packageName, R.layout.widget_note).apply {
-                setInt(R.id.card, "setBackgroundResource", tile(note))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setColorStateList(
+                        R.id.card,
+                        "setBackgroundTintList",
+                        ColorStateList.valueOf(noteTileArgb(hueIndex, dark = false)),
+                        ColorStateList.valueOf(noteTileArgb(hueIndex, dark = true)),
+                    )
+                } else {
+                    val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                    setInt(R.id.card, "setBackgroundColor", noteTileArgb(hueIndex, dark = night))
+                }
                 setTextViewText(R.id.note_title, title.take(128))
                 setTextViewText(R.id.note_meta, meta)
                 show(R.id.note_meta, meta.isNotEmpty())

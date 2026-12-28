@@ -1533,6 +1533,52 @@ fn to_ffi_settings(settings: &AppSettings, device_name: String, vault_path: Stri
     }
 }
 
+/// Verified release handle holding the expected APK digest between check and download.
+/// Called from Kotlin on `Dispatchers.IO`.
+#[derive(Debug, uniffi::Object)]
+pub struct AndroidUpdate(aeronote_update::Update);
+
+#[uniffi::export]
+pub fn check_android_update(current: String) -> Result<Option<Arc<AndroidUpdate>>, FfiError> {
+    aeronote_update::Update::check(aeronote_update::Target::Android, &current)
+        .map(|release| release.map(|u| Arc::new(AndroidUpdate(u))))
+        .map_err(|error| {
+            tracing::warn!("Android update check failed: {error}");
+            FfiError::Internal {
+                reason: "Could not check for updates".into(),
+            }
+        })
+}
+
+#[uniffi::export]
+impl AndroidUpdate {
+    #[must_use]
+    pub fn tag(&self) -> String {
+        self.0.tag().to_owned()
+    }
+
+    pub fn download(&self, cache_dir: String) -> Result<String, FfiError> {
+        let dir = PathBuf::from(cache_dir).join("updates");
+        std::fs::create_dir_all(&dir).map_err(|e| FfiError::StorageFailed {
+            reason: e.to_string(),
+        })?;
+        let path = dir.join("aeronote.apk");
+        self.0
+            .download(&dir)
+            .map_err(|error| {
+                tracing::warn!("Android update download failed: {error}");
+                FfiError::Internal {
+                    reason: "Could not download and verify the update".into(),
+                }
+            })?
+            .persist(&path)
+            .map_err(|e| FfiError::StorageFailed {
+                reason: e.to_string(),
+            })?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1563,6 +1609,35 @@ mod tests {
         })
     }
 
+    fn create_trip_checklist(bridge: &AeroNoteBridge) -> FfiNote {
+        // Public note CRUD + checklist toggle + untitled rename
+        let created = bridge
+            .create_note(
+                String::new(),
+                "Trip checklist\n\n- [ ] Passport\n- [ ] Charger\n".to_owned(),
+                vec!["travel".to_owned()],
+                false,
+            )
+            .expect("create note");
+        assert_eq!(created.filename, "untitled.md");
+
+        let updated = bridge
+            .update_note(created.id.clone(), Some("Japan in spring".to_owned()), None)
+            .expect("update title");
+        assert_eq!(updated.title, "Japan in spring");
+        let renamed = bridge
+            .rename_if_untitled(created.id.clone())
+            .expect("rename")
+            .expect("renamed note");
+        assert_eq!(renamed.filename, "japan-in-spring.md");
+
+        let toggled = bridge
+            .toggle_checklist_item(created.id.clone(), 0)
+            .expect("toggle task");
+        assert!(toggled.body.contains("- [x] Passport"));
+        toggled
+    }
+
     #[tokio::test]
     async fn ffi_bridge_crud_vault_biometric_dek_and_lan_qr_sync() {
         let dir_a = tempfile::tempdir().expect("tempdir a");
@@ -1574,31 +1649,7 @@ mod tests {
         let dev_a = bridge_a.local_device_info().expect("dev a");
         assert_eq!(dev_a.device_kind, FfiDeviceKind::Mobile);
 
-        // Public note CRUD + checklist toggle + untitled rename
-        let created = bridge_a
-            .create_note(
-                String::new(),
-                "Trip checklist\n\n- [ ] Passport\n- [ ] Charger\n".to_owned(),
-                vec!["travel".to_owned()],
-                false,
-            )
-            .expect("create note");
-        assert_eq!(created.filename, "untitled.md");
-
-        let updated = bridge_a
-            .update_note(created.id.clone(), Some("Japan in spring".to_owned()), None)
-            .expect("update title");
-        assert_eq!(updated.title, "Japan in spring");
-        let renamed = bridge_a
-            .rename_if_untitled(created.id.clone())
-            .expect("rename")
-            .expect("renamed note");
-        assert_eq!(renamed.filename, "japan-in-spring.md");
-
-        let toggled = bridge_a
-            .toggle_checklist_item(created.id.clone(), 0)
-            .expect("toggle task");
-        assert!(toggled.body.contains("- [x] Passport"));
+        let created = create_trip_checklist(&bridge_a);
 
         // Private Vault setup, DEK export for Android Keystore biometric unlock, lock & instant unlock
         bridge_a
@@ -1619,7 +1670,10 @@ mod tests {
         assert!(secret.is_private);
 
         assert!(bridge_a.lock_vault());
-        assert!(bridge_a.get_note(secret.id.clone()).is_err());
+        assert!(matches!(
+            bridge_a.get_note(secret.id.clone()),
+            Err(FfiError::VaultLocked)
+        ));
 
         let decrypted_count = bridge_a
             .unlock_vault_with_dek_bytes(dek_bytes)
@@ -1634,12 +1688,21 @@ mod tests {
             "Top secret phrase"
         );
 
-        // Live pure-LAN QR pairing + bidirectional sync (including encrypted private note!)
-        let _ = bridge_a.lock_vault();
+        // Verify the mobile bridge receives a locked vault over QUIC and decrypts it on unlock.
+        assert!(bridge_a.lock_vault());
         bridge_a.start_lan_sync(false).await.expect("start a");
         bridge_b.start_lan_sync(false).await.expect("start b");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let addrs_a = bridge_a.local_direct_addrs();
+        let addrs_a = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let addrs = bridge_a.local_direct_addrs();
+                if !addrs.is_empty() {
+                    break addrs;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bridge endpoint ready");
 
         let qr = bridge_a.start_qr_pairing().await.expect("start qr");
         assert!(qr.uri.starts_with("aeronote://pair?v=1&"));
@@ -1655,7 +1718,21 @@ mod tests {
             .sync_with_peer(dev_a.peer_id.clone(), addrs_a)
             .await
             .expect("sync via ffi");
-        assert!(report.files_pulled >= 3);
+        assert_eq!(report.files_pulled, 3);
+        assert!(matches!(
+            bridge_b.get_note(secret.id.clone()),
+            Err(FfiError::VaultLocked)
+        ));
+        assert_eq!(
+            bridge_b
+                .unlock_vault("1234".into())
+                .await
+                .expect("unlock peer"),
+            1
+        );
+        let received = bridge_b.get_note(secret.id).expect("decrypted peer note");
+        assert!(received.is_private);
+        assert_eq!(received.body.trim_end(), secret.body);
 
         let synced_notes = bridge_b
             .list_notes(FfiNoteFilter {
@@ -1667,6 +1744,8 @@ mod tests {
             .expect("search synced");
         assert_eq!(synced_notes.len(), 1);
         assert_eq!(synced_notes[0].title, "Japan in spring");
+        assert_eq!(synced_notes[0].id, created.id);
+        assert_eq!(synced_notes[0].task_done, 1);
 
         bridge_a.shutdown().await;
         bridge_b.shutdown().await;

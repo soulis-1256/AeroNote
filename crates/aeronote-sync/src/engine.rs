@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use crate::host::SyncVaultHost;
-use crate::merge::{PrimaryAfterConflict, ReconcileOutcome, reconcile_note};
+use crate::merge::{PrimaryAfterConflict, ReconcileOutcome, reconcile_note, snapshot_hash};
 use crate::pairing::{
     PinPairingSession, QrPairingSession, TLS_EXPORTER_LABEL, compute_qr_mac,
     compute_spake2_confirm_mac, ct_eq_32, parse_qr_uri, spake2_start_client, spake2_start_server,
@@ -31,6 +31,13 @@ use crate::protocol::{
 
 type PendingPush = (ManifestItem, Option<Vec<u8>>, Option<Vec<u8>>);
 
+#[cfg(feature = "test-hooks")]
+tokio::task_local! {
+    /// Test hook invoked after the initiator prepares a push, right before sending it.
+    /// Scoped to a single sync future so parallel tests and other peers are unaffected.
+    pub static BEFORE_PUSH: Box<dyn Fn(&ManifestItem) + Send + Sync>;
+}
+
 struct PendingBaseAdvance {
     id: NoteId,
     prev_base_hash: Option<[u8; 32]>,
@@ -41,13 +48,6 @@ struct ServedFile {
     served_hash: [u8; 32],
     prev_base_hash: Option<[u8; 32]>,
     bytes: Vec<u8>,
-}
-
-fn snapshot_hash(entry: &SyncEntry) -> Option<[u8; 32]> {
-    entry
-        .base_snapshot
-        .as_deref()
-        .map(|b| *blake3::hash(b).as_bytes())
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -946,6 +946,7 @@ impl LanSyncNode {
                         kind,
                         &filename,
                         hlc,
+                        remote_base_hash,
                         Some(target_peer_id),
                     )?;
                     summary.deletes_applied += 1;
@@ -1091,12 +1092,13 @@ impl LanSyncNode {
                             ));
                             filename
                         }
-                        PrimaryAfterConflict::DeleteOriginal { hlc } => {
+                        PrimaryAfterConflict::DeleteOriginal { hlc, deleted_hash } => {
                             self.host.apply_synced_delete(
                                 id,
                                 orig_kind,
                                 &orig_filename,
                                 hlc,
+                                deleted_hash,
                                 Some(target_peer_id),
                             )?;
                             pushes.push((
@@ -1107,7 +1109,7 @@ impl LanSyncNode {
                                     content_hash: [0u8; 32],
                                     hlc,
                                     is_deleted: true,
-                                    base_hash: remote_entry.map(|r| r.content_hash),
+                                    base_hash: deleted_hash,
                                 },
                                 None,
                                 None,
@@ -1135,6 +1137,8 @@ impl LanSyncNode {
         // 4. Push local winners, clean merges, tombstones, and conflict copies in parallel
         let mut push_set = JoinSet::new();
         for (item, bytes, base_snapshot) in pushes {
+            #[cfg(feature = "test-hooks")]
+            let _ = BEFORE_PUSH.try_with(|edit| edit(&item));
             let c = conn.clone();
             push_set.spawn(async move {
                 let (mut s, mut r) = c
@@ -1761,6 +1765,7 @@ impl LanSyncNode {
                         item.kind,
                         &item.filename,
                         item.hlc,
+                        item.base_hash,
                         Some(remote_peer_id),
                     )?;
                 }
@@ -1881,6 +1886,7 @@ impl LanSyncNode {
                     item.kind,
                     &filename,
                     hlc,
+                    item.base_hash,
                     Some(remote_peer_id),
                 )?;
             }
@@ -1949,12 +1955,13 @@ impl LanSyncNode {
                         )?;
                         filename
                     }
-                    PrimaryAfterConflict::DeleteOriginal { hlc } => {
+                    PrimaryAfterConflict::DeleteOriginal { hlc, deleted_hash } => {
                         self.host.apply_synced_delete(
                             item.id,
                             item.kind,
                             &orig_filename,
                             hlc,
+                            deleted_hash,
                             None,
                         )?;
                         orig_filename
@@ -2090,13 +2097,14 @@ fn entry_to_manifest_item(entry: &SyncEntry) -> ManifestItem {
         id: entry.id,
         kind: entry.kind,
         filename: entry.filename.clone(),
-        content_hash: entry.content_hash,
+        content_hash: if entry.is_deleted {
+            [0; 32]
+        } else {
+            entry.content_hash
+        },
         hlc: entry.hlc,
         is_deleted: entry.is_deleted,
-        base_hash: entry
-            .base_snapshot
-            .as_deref()
-            .map(|b| *blake3::hash(b).as_bytes()),
+        base_hash: snapshot_hash(entry),
     }
 }
 
@@ -2427,6 +2435,7 @@ enp9s0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0
             _: aeronote_domain::NoteKind,
             _: &str,
             _: aeronote_domain::Hlc,
+            _: Option<[u8; 32]>,
             _: Option<&PeerId>,
         ) -> DomainResult<()> {
             Ok(())

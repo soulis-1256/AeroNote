@@ -50,7 +50,7 @@ pub struct OrbitTheme {
     pub code_value: Hsla,
     pub code_command: Hsla,
     pub code_identifier: Hsla,
-    pub tiles: [Hsla; 5],
+    pub is_dark: bool,
     pub is_matugen: bool,
 }
 
@@ -196,13 +196,7 @@ impl OrbitTheme {
             code_value: rgb(0x0099_5c00).into(),
             code_command: rgb(0x000e_6b5e).into(),
             code_identifier: rgb(0x002c_3fd1).into(),
-            tiles: [
-                rgb(0x00d6_e0ff).into(), // --tile0 cobalt sky
-                rgb(0x00ff_e399).into(), // --tile1 marigold
-                rgb(0x00ff_cec0).into(), // --tile2 coral
-                rgb(0x00c7_ecd9).into(), // --tile3 sage mint
-                rgb(0x00ea_e4d7).into(), // --tile4 warm linen
-            ],
+            is_dark: false,
             is_matugen: false,
         }
     }
@@ -248,21 +242,17 @@ impl OrbitTheme {
             code_value: rgb(0x00ff_d06b).into(),
             code_command: rgb(0x007e_d9b8).into(),
             code_identifier: rgb(0x008a_a2ff).into(),
-            tiles: [
-                rgb(0x0024_2f5c).into(), // --tile0 deep cobalt
-                rgb(0x004d_3d1c).into(), // --tile1 deep marigold
-                rgb(0x0054_2b22).into(), // --tile2 deep coral
-                rgb(0x001d_4036).into(), // --tile3 deep sage
-                rgb(0x0038_342d).into(), // --tile4 warm espresso
-            ],
+            is_dark: true,
             is_matugen: false,
         }
     }
 
-    /// Returns the solid Orbit tile color (`--tile0..4`) for a deterministic tile index.
+    /// Returns the dynamic OKLCH note card color for an 8-bit hue slot (`0..=255`).
     #[must_use]
-    pub const fn tile(&self, index: u8) -> Hsla {
-        self.tiles[(index as usize) % 5]
+    pub fn tile(&self, index: u8) -> Hsla {
+        let (r, g, b) = aeronote_domain::note_tile_rgb(index, self.is_dark);
+        let hex = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        rgb(hex).into()
     }
 
     /// Returns the subtle card pill background (`color-mix(surface 52%, transparent)`).
@@ -404,8 +394,8 @@ pub fn dux_palette() -> Option<(bool, OrbitTheme)> {
     theme.hover = theme.ink.opacity(if dark { 0.08 } else { 0.07 });
     theme.code_bg = theme.panel;
     theme.is_matugen = true;
-    // Intentionally preserve `OrbitTheme::resolve(dark).tiles` so notes keep their
-    // 5 distinct categorical colors even when Dux Matugen tints the app chrome.
+    // Note tiles continue to use dynamic OKLCH colors from `theme.is_dark` even when
+    // Dux Matugen tints the app chrome.
     Some((dark, theme))
 }
 

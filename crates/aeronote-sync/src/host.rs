@@ -72,6 +72,7 @@ pub trait SyncVaultHost: PublicDocCodec + Send + Sync {
         kind: NoteKind,
         filename: &str,
         hlc: Hlc,
+        deleted_hash: Option<[u8; 32]>,
         source_peer: Option<&PeerId>,
     ) -> DomainResult<()>;
 

@@ -80,12 +80,40 @@ mod tests {
         serde_json::from_str(text).expect("valid JSON tool payload")
     }
 
-    fn verify_agent_note(engine: &AeroNoteEngine, result: &rmcp::model::CallToolResult) -> String {
-        let created = extract_json(result);
-        let id = created["id"].as_str().expect("id");
-        let note = engine.get_note_by_key(id, false).expect("created");
-        assert!(note.to_summary().agent_written);
-        id.to_owned()
+    async fn connect(
+        backend: McpBackend,
+    ) -> (
+        rmcp::service::RunningService<rmcp::RoleClient, ()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            let svc = AeroNoteMcpServer::new(backend)
+                .serve(server_io)
+                .await
+                .expect("serve");
+            svc.waiting().await.expect("MCP server");
+        });
+        (().serve(client_io).await.expect("client"), task)
+    }
+
+    fn tool(name: &'static str, args: Value) -> CallToolRequestParams {
+        let Value::Object(arguments) = args else {
+            panic!("expected tool arguments");
+        };
+        CallToolRequestParams::new(name).with_arguments(arguments)
+    }
+
+    fn assert_denied(error: rmcp::ServiceError) {
+        let rmcp::ServiceError::McpError(data) = error else {
+            panic!("unexpected failure: {error}")
+        };
+        assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_REQUEST);
+        assert!(
+            data.message.starts_with("ACCESS_DENIED:"),
+            "{}",
+            data.message
+        );
     }
 
     #[allow(clippy::too_many_lines)]
@@ -97,26 +125,42 @@ mod tests {
             .update_settings(|s| s.mcp_allow_writes = true)
             .expect("enable mcp writes for end-to-end tool test");
 
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let server = AeroNoteMcpServer::new(McpBackend::Direct {
+        let (client, server_task) = connect(McpBackend::Direct {
             engine: engine.clone(),
-            client_label: "test-stdio".to_owned(),
-        });
-
-        let server_task = tokio::spawn(async move {
-            let svc = server.serve(server_io).await.expect("serve");
-            let _ = svc.waiting().await;
-        });
-
-        let client = ().serve(client_io).await.expect("connect mcp client");
-
-        // 1. Verify all 14 tools are registered with JSON Schemas
+            client_label: "test-stdio".into(),
+        })
+        .await;
         let tools = client.list_all_tools().await.expect("list_tools");
-        assert_eq!(tools.len(), 14, "expected all 14 documented MCP tools");
+        let mut names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "append_to_note",
+                "create_note",
+                "delete_note",
+                "list_conflicts",
+                "list_notes",
+                "patch_note",
+                "read_note",
+                "resolve_conflict",
+                "search_notes",
+                "set_tags",
+                "toggle_done",
+                "toggle_pin",
+                "update_note",
+                "vault_stats"
+            ]
+        );
+        assert!(tools.iter().all(|t| t.input_schema["type"] == "object"));
 
-        // 2. Verify resources and resource templates
         let resources = client.list_all_resources().await.expect("list_resources");
-        assert_eq!(resources.len(), 3);
+        let mut uris: Vec<_> = resources.iter().map(|r| r.uri.as_str()).collect();
+        uris.sort_unstable();
+        assert_eq!(
+            uris,
+            ["aeronote://notes", "aeronote://status", "aeronote://tags"]
+        );
         let templates = client
             .list_all_resource_templates()
             .await
@@ -124,36 +168,37 @@ mod tests {
         assert_eq!(templates.len(), 1);
         assert_eq!(templates[0].uri_template, "aeronote://notes/{id}");
 
-        // 3. Create, read, append, patch, tag, pin, done, search
         let created = client
-            .call_tool(
-                CallToolRequestParams::new("create_note").with_arguments(
-                    json!({
-                        "title": "MCP Integration Note",
-                        "content": "Initial line.\n- [ ] Ship Phase 2",
-                        "tags": ["mcp", "rust"],
-                        "pinned": false,
-                        "done": false
-                    })
-                    .as_object()
-                    .cloned()
-                    .expect("obj"),
-                ),
-            )
+            .call_tool(tool(
+                "create_note",
+                json!({
+                    "title": "MCP Integration Note",
+                    "content": "Initial line.\n- [ ] Ship Phase 2",
+                    "tags": ["mcp", "rust"],
+                    "pinned": false,
+                    "done": false
+                }),
+            ))
             .await
             .expect("create_note");
-        let note_id = verify_agent_note(&engine, &created);
+        let note_id = extract_json(&created)["id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        assert!(
+            engine
+                .get_note_by_key(&note_id, false)
+                .expect("created")
+                .to_summary()
+                .agent_written
+        );
 
         // Patch checklist item 0 -> checked
         let patched = client
-            .call_tool(
-                CallToolRequestParams::new("patch_note").with_arguments(
-                    json!({ "id": note_id, "toggle_task_index": 0 })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
+            .call_tool(tool(
+                "patch_note",
+                json!({ "id": note_id, "toggle_task_index": 0 }),
+            ))
             .await
             .expect("patch_note");
         assert!(
@@ -164,30 +209,21 @@ mod tests {
         );
 
         // Append text + search via SQLite FTS5
-        let _ = client
-            .call_tool(
-                CallToolRequestParams::new("append_to_note").with_arguments(
-                    json!({ "id": note_id, "text": "UniqueTokenDelta" })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
+        client
+            .call_tool(tool(
+                "append_to_note",
+                json!({ "id": note_id, "text": "UniqueTokenDelta" }),
+            ))
             .await
             .expect("append_to_note");
 
         let searched = client
-            .call_tool(
-                CallToolRequestParams::new("search_notes").with_arguments(
-                    json!({ "query": "UniqueTokenDelta" })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
+            .call_tool(tool("search_notes", json!({ "query": "UniqueTokenDelta" })))
             .await
             .expect("search_notes");
-        assert_eq!(extract_json(&searched)["count"], 1);
+        let hits = extract_json(&searched);
+        assert_eq!(hits["count"], 1);
+        assert_eq!(hits["hits"][0]["note"]["id"], note_id);
 
         // Read canonical `.md` via `aeronote://notes/{id}` resource
         let res = client
@@ -206,11 +242,23 @@ mod tests {
 
         // Verify live audit ring buffer recorded invocations
         let audit = engine.recent_mcp_audit(16);
-        assert!(audit.len() >= 5);
-        assert_eq!(audit[0].client, "test-stdio");
+        for action in [
+            "create_note",
+            "patch_note",
+            "append_to_note",
+            "search_notes",
+            "resource:note_by_id",
+        ] {
+            assert!(
+                audit
+                    .iter()
+                    .any(|e| e.tool == action && e.client == "test-stdio" && e.success),
+                "{action}"
+            );
+        }
 
         drop(client);
-        let _ = server_task.await;
+        server_task.await.expect("MCP task");
         engine.shutdown();
     }
 
@@ -221,7 +269,7 @@ mod tests {
         let engine = test_engine(dir.path());
 
         // Setup vault, create 1 public and 1 private note
-        let _pub_note = engine
+        let public_note = engine
             .create_note(CreateNoteRequest {
                 title: "Public Spec".to_owned(),
                 content: "Open text".to_owned(),
@@ -244,122 +292,98 @@ mod tests {
             })
             .expect("create private");
 
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let server = AeroNoteMcpServer::new(McpBackend::Direct {
+        let (client, server_task) = connect(McpBackend::Direct {
             engine: engine.clone(),
-            client_label: "security-test".to_owned(),
-        });
-        let server_task = tokio::spawn(async move {
-            let svc = server.serve(server_io).await.expect("serve");
-            let _ = svc.waiting().await;
-        });
-        let client = ().serve(client_io).await.expect("connect");
+            client_label: "security-test".into(),
+        })
+        .await;
+        let read = || tool("read_note", json!({ "id_or_filename": priv_note.id() }));
+        let resource =
+            || ReadResourceRequestParams::new(format!("aeronote://notes/{}", priv_note.id()));
 
-        // Vault is UNLOCKED, but MCP Private Vault opt-in is OFF -> MUST DENY!
-        let denied_read = client
-            .call_tool(
-                CallToolRequestParams::new("read_note").with_arguments(
-                    json!({ "id_or_filename": priv_note.id().to_string() })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
-            .await;
-        assert!(denied_read.is_err(), "expected private read to fail closed");
-
-        let denied_list = client
-            .call_tool(
-                CallToolRequestParams::new("list_notes").with_arguments(
-                    json!({ "include_private": true })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
-            .await;
-        assert!(denied_list.is_err(), "expected private list to fail closed");
-
-        // Grant explicit MCP opt-in while unlocked -> now allowed!
-        engine
-            .set_mcp_private_vault_access(true)
-            .expect("grant opt-in");
-        let allowed_read = client
-            .call_tool(
-                CallToolRequestParams::new("read_note").with_arguments(
-                    json!({ "id_or_filename": priv_note.id().to_string() })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
+        // Even while the vault is unlocked, private notes stay blocked until MCP access is granted.
+        assert_denied(client.call_tool(read()).await.expect_err("private read"));
+        assert_denied(
+            client
+                .read_resource(resource())
+                .await
+                .expect_err("raw markdown"),
+        );
+        assert_denied(
+            client
+                .call_tool(tool("list_notes", json!({"include_private":true})))
+                .await
+                .expect_err("private list"),
+        );
+        let public = client
+            .call_tool(tool("list_notes", json!({})))
             .await
-            .expect("read allowed when unlocked + opted in");
-        assert!(
-            extract_json(&allowed_read)["note"]["body"]
-                .as_str()
-                .expect("body")
-                .contains("SuperSecretVaultToken")
-        );
+            .expect("public list");
+        let list = extract_json(&public);
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["notes"][0]["id"], public_note.id().to_string());
 
-        // Lock vault -> MUST IMMEDIATELY REVOKE MCP ACCESS!
+        engine.set_mcp_private_vault_access(true).expect("opt in");
+        let allowed = client.call_tool(read()).await.expect("opted in");
+        assert_eq!(
+            extract_json(&allowed)["note"]["body"],
+            "SuperSecretVaultToken"
+        );
+        client
+            .read_resource(resource())
+            .await
+            .expect("opted-in resource");
         assert!(engine.lock_vault());
-        let revoked_read = client
-            .call_tool(
-                CallToolRequestParams::new("read_note").with_arguments(
-                    json!({ "id_or_filename": priv_note.id().to_string() })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
-            .await;
-        assert!(
-            revoked_read.is_err(),
-            "locking vault must immediately revoke MCP access"
+        assert_denied(client.call_tool(read()).await.expect_err("revoked"));
+        assert_denied(
+            client
+                .read_resource(resource())
+                .await
+                .expect_err("revoked resource"),
         );
 
-        // Fresh defaults start in read-only mode and block write tools until opted in
-        let blocked_default_write = client
-            .call_tool(
-                CallToolRequestParams::new("create_note").with_arguments(
-                    json!({ "title": "Blocked Default", "content": "nope" })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
-            .await;
-        assert!(
-            blocked_default_write.is_err(),
-            "write tool must fail under default read-only mode"
+        // Toggle write access on and back off on the same connection to confirm live enforcement.
+        let write = || tool("create_note", json!({"title":"Attempt","content":"body"}));
+        assert_denied(
+            client
+                .call_tool(write())
+                .await
+                .expect_err("default read-only"),
         );
-
-        // Read-only mode blocks write tools even after toggling back off
         engine
             .update_settings(|s| s.mcp_allow_writes = true)
-            .expect("enable writes");
+            .expect("enable");
+        client.call_tool(write()).await.expect("allowed");
         engine
             .update_settings(|s| s.mcp_allow_writes = false)
-            .expect("set read-only");
-        let blocked_write = client
-            .call_tool(
-                CallToolRequestParams::new("create_note").with_arguments(
-                    json!({ "title": "Blocked", "content": "nope" })
-                        .as_object()
-                        .cloned()
-                        .expect("obj"),
-                ),
-            )
-            .await;
-        assert!(
-            blocked_write.is_err(),
-            "write tool must fail in read-only mode"
+            .expect("disable");
+        assert_denied(
+            client
+                .call_tool(write())
+                .await
+                .expect_err("read-only again"),
         );
+        let listed = client
+            .call_tool(tool("list_notes", json!({})))
+            .await
+            .expect("list after writes");
+        assert_eq!(extract_json(&listed)["count"], 2);
 
         drop(client);
-        let _ = server_task.await;
+        server_task.await.expect("MCP task");
         engine.shutdown();
+    }
+
+    async fn post(addr: std::net::SocketAddr, auth: &str, body: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth}Accept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.expect("read");
+        response
     }
 
     #[tokio::test]
@@ -372,43 +396,10 @@ mod tests {
 
         assert!(handle.local_addr().ip().is_loopback());
 
-        // Raw TCP HTTP POST without Authorization header must receive 401 Unauthorized
-        let mut stream = tokio::net::TcpStream::connect(handle.local_addr())
-            .await
-            .expect("tcp connect");
-        let req = format!(
-            "POST /mcp HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
-            handle.local_addr()
-        );
-        stream.write_all(req.as_bytes()).await.expect("write req");
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).await.expect("read resp");
-        assert!(
-            resp.starts_with("HTTP/1.1 401"),
-            "expected 401 Unauthorized without bearer token, got: {resp}"
-        );
-
-        // Wrong bearer token must also receive 401 Unauthorized
-        let mut stream2 = tokio::net::TcpStream::connect(handle.local_addr())
-            .await
-            .expect("tcp connect 2");
-        let req2 = format!(
-            "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer wrong\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
-            handle.local_addr()
-        );
-        stream2
-            .write_all(req2.as_bytes())
-            .await
-            .expect("write req2");
-        let mut resp2 = String::new();
-        stream2
-            .read_to_string(&mut resp2)
-            .await
-            .expect("read resp2");
-        assert!(
-            resp2.starts_with("HTTP/1.1 401"),
-            "expected 401 Unauthorized with wrong token, got: {resp2}"
-        );
+        for auth in ["", "Authorization: Bearer wrong\r\n"] {
+            let response = post(handle.local_addr(), auth, "{}").await;
+            assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+        }
 
         // Valid bearer token + valid JSON-RPC initialize succeeds (200 OK)
         let init_body = json!({
@@ -422,29 +413,14 @@ mod tests {
             }
         })
         .to_string();
-        let mut stream3 = tokio::net::TcpStream::connect(handle.local_addr())
-            .await
-            .expect("tcp connect 3");
-        let req3 = format!(
-            "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer super-secret-token\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        let response = post(
             handle.local_addr(),
-            init_body.len(),
-            init_body
-        );
-        stream3
-            .write_all(req3.as_bytes())
-            .await
-            .expect("write req3");
-        let mut resp3 = String::new();
-        stream3
-            .read_to_string(&mut resp3)
-            .await
-            .expect("read resp3");
-        assert!(
-            resp3.starts_with("HTTP/1.1 200"),
-            "expected 200 OK with valid bearer token, got: {resp3}"
-        );
-        assert!(resp3.contains("aeronote"));
+            "Authorization: Bearer super-secret-token\r\n",
+            &init_body,
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("aeronote"));
 
         handle.shutdown().await;
         engine.shutdown();
@@ -468,7 +444,7 @@ mod tests {
         let ipc_task = tokio::spawn(async move {
             for _ in 0..3 {
                 let eng = engine_for_ipc.clone();
-                let _ = ipc_server
+                ipc_server
                     .accept_one(move |req| async move {
                         match req {
                             aeronote_app::IpcRequest::Ping => aeronote_app::IpcResponse::Ok {
@@ -483,7 +459,8 @@ mod tests {
                             },
                         }
                     })
-                    .await;
+                    .await
+                    .expect("IPC request");
             }
         });
 
@@ -492,27 +469,16 @@ mod tests {
             .expect("attach via ipc");
         assert!(matches!(backend, McpBackend::Ipc { .. }));
 
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let server = AeroNoteMcpServer::new(backend);
-        let server_task = tokio::spawn(async move {
-            let svc = server.serve(server_io).await.expect("serve");
-            let _ = svc.waiting().await;
-        });
-        let client = ().serve(client_io).await.expect("connect");
-
+        let (client, server_task) = connect(backend).await;
         let created = client
-            .call_tool(
-                CallToolRequestParams::new("create_note").with_arguments(
-                    json!({
-                        "title": "IPC Attached Note",
-                        "content": "Live GPUI update test",
-                        "tags": ["ipc"]
-                    })
-                    .as_object()
-                    .cloned()
-                    .expect("obj"),
-                ),
-            )
+            .call_tool(tool(
+                "create_note",
+                json!({
+                    "title": "IPC Attached Note",
+                    "content": "Live GPUI update test",
+                    "tags": ["ipc"]
+                }),
+            ))
             .await
             .expect("create via ipc");
         let created_id = extract_json(&created)["id"]
@@ -533,8 +499,8 @@ mod tests {
         assert_eq!(extract_json(&stats)["stats"]["active_count"], 1);
 
         drop(client);
-        let _ = server_task.await;
-        let _ = ipc_task.await;
+        server_task.await.expect("MCP task");
+        ipc_task.await.expect("IPC task");
         engine.shutdown();
     }
 }

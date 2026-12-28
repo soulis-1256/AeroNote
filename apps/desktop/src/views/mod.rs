@@ -1,9 +1,9 @@
 mod autoscroll;
 pub mod compact;
+pub mod expanded;
 pub mod morph_button;
 mod motion;
 pub mod panels;
-pub mod studio;
 pub mod tooltip;
 
 use std::fmt::Write as _;
@@ -596,7 +596,7 @@ pub fn install_editor_keystroke_interceptor(
     })
 }
 
-/// Renders the Orbit multi-select bulk actions bar shared by Compact Popover and Expanded Studio.
+/// Renders the multi-select bulk actions bar shared by Compact Popover and Expanded window.
 #[allow(clippy::too_many_lines)]
 pub fn render_bulk_bar(
     store: &Entity<AppStore>,
@@ -1069,9 +1069,9 @@ fn archive_button(
 }
 
 /// Material 3 Expressive single-select Connected Button Group for `Active | Archived`
-/// in Expanded Studio's shelf header so switching collections never looks like an action
+/// in the Expanded window's shelf header so switching collections never looks like an action
 /// that archives the currently selected note in the split layout below.
-fn render_studio_collection_tabs(
+fn render_expanded_collection_tabs(
     store: &Entity<AppStore>,
     tab: NoteTab,
     on_panel: bool,
@@ -1095,13 +1095,13 @@ fn render_studio_collection_tabs(
     for (idx, (target, id, label, tip)) in [
         (
             NoteTab::Active,
-            "studio-tab-active",
+            "expanded-tab-active",
             "Active",
             "Show active notes",
         ),
         (
             NoteTab::Archive,
-            "studio-tab-archived",
+            "expanded-tab-archived",
             "Archived",
             "Show archived notes",
         ),
@@ -2623,7 +2623,7 @@ pub fn render_resolve_conflict_bar(
         .id(if compact {
             "compact-conflict-cancel"
         } else {
-            "studio-conflict-cancel"
+            "expanded-conflict-cancel"
         })
         .h(px(height))
         .px(px(18.0))
@@ -2647,7 +2647,7 @@ pub fn render_resolve_conflict_bar(
         .id(if compact {
             "compact-conflict-save"
         } else {
-            "studio-conflict-save"
+            "expanded-conflict-save"
         })
         .h(px(height))
         .px(px(22.0))

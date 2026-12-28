@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn qr_uri_round_trips_and_generates_matrix() {
         let peer_id = PeerId::new("abc123def456endpoint").expect("peer id");
-        let session = QrPairingSession::generate(&peer_id, "Atlas Studio").expect("gen qr");
+        let session = QrPairingSession::generate(&peer_id, "Atlas Desktop").expect("gen qr");
         assert!(session.is_valid());
         assert!(session.qr.width >= 21);
         assert_eq!(
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.peer_id, peer_id);
         assert_eq!(parsed.secret, session.secret);
-        assert_eq!(parsed.device_name, "Atlas Studio");
+        assert_eq!(parsed.device_name, "Atlas Desktop");
     }
 
     #[test]

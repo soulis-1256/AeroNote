@@ -14,6 +14,7 @@ mod markdown;
 mod store;
 mod theme;
 mod tray;
+mod update;
 mod views;
 mod windows;
 
@@ -310,7 +311,7 @@ fn run_desktop_gui(
             let vault_unlocked = store_tray.read(cx).vault_unlocked;
             let mut items = vec![
                 MenuItem::action("Toggle AeroNote", TrayToggle),
-                MenuItem::action("Open full window", TrayOpenExpanded),
+                MenuItem::action("Open expanded window", TrayOpenExpanded),
                 MenuItem::action("New Note", TrayNewNote),
                 MenuItem::separator(),
                 MenuItem::action("Sync Devices Now", TraySyncNow),
@@ -366,8 +367,8 @@ mod tests {
     use crate::theme::{OrbitTheme, sync_gpui_component_theme};
     use crate::tray::rasterize_aeronote_tray_icon;
     use crate::views::compact::CompactView;
-    use crate::views::studio::StudioView;
-    use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, STUDIO_HEIGHT, STUDIO_WIDTH};
+    use crate::views::expanded::ExpandedView;
+    use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH};
 
     fn test_engine(dir: &std::path::Path) -> AeroNoteEngine {
         AeroNoteEngine::open_with_options(&EngineOptions {
@@ -555,18 +556,21 @@ mod tests {
             );
             assert_eq!(s.settings.theme_mode, before_mode);
             let theme = s.theme();
-            let expected = OrbitTheme::resolve(s.is_dark()).tiles;
-            assert_eq!(
-                theme.tiles, expected,
-                "note tiles must keep the 5 distinct Orbit colors under Dux Matugen"
-            );
+            let expected = OrbitTheme::resolve(s.is_dark());
+            for idx in [0u8, 64, 128, 192] {
+                assert_eq!(
+                    theme.tile(idx),
+                    expected.tile(idx),
+                    "note tiles must keep their dynamic OKLCH colors under Dux Matugen"
+                );
+            }
         });
 
         engine.shutdown();
     }
 
     #[gpui::test]
-    fn studio_tag_filter_never_crushes_search_input_and_compact_tooltip_never_overflows(
+    fn expanded_tag_filter_never_crushes_search_input_and_compact_tooltip_never_overflows(
         cx: &mut TestAppContext,
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -598,18 +602,18 @@ mod tests {
             s.set_tag_filter(Some("portfolio".to_owned()), cx);
         });
 
-        let studio = cx.open_window(size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT)), |w, cx| {
-            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
+        let expanded = cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
             Root::new(view, w, cx)
         });
-        let mut studio_vcx = VisualTestContext::from_window(studio.into(), cx);
-        studio_vcx.run_until_parked();
+        let mut expanded_vcx = VisualTestContext::from_window(expanded.into(), cx);
+        expanded_vcx.run_until_parked();
 
-        let search_bounds = studio_vcx
-            .debug_bounds("studio-search-pill")
+        let search_bounds = expanded_vcx
+            .debug_bounds("expanded-search-pill")
             .expect("search pill bounds");
-        let tag_bounds = studio_vcx
-            .debug_bounds("studio-active-tag-chip")
+        let tag_bounds = expanded_vcx
+            .debug_bounds("expanded-active-tag-chip")
             .expect("tag chip bounds");
         assert!(
             search_bounds.size.width >= px(200.0),
@@ -621,7 +625,7 @@ mod tests {
         );
 
         // Verify long tooltips wrap inside the 396px Compact window without overflowing right edge.
-        let _ = studio.update(cx, |_, w, _| w.remove_window());
+        let _ = expanded.update(cx, |_, w, _| w.remove_window());
         store.update(cx, |s, cx| {
             let _ = s.engine.update_settings(|cfg| cfg.matugen = true);
             s.settings.matugen = true;
@@ -660,7 +664,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn studio_search_bar_scales_with_window_and_expands_on_focus(cx: &mut TestAppContext) {
+    fn expanded_search_bar_scales_with_window_and_expands_on_focus(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
         let _note = engine
@@ -688,33 +692,33 @@ mod tests {
         let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
         store.update(cx, |s, cx| s.set_tab(NoteTab::Archive, cx));
 
-        let default_win = cx.open_window(size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT)), |w, cx| {
-            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
+        let default_win = cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
             Root::new(view, w, cx)
         });
         let mut default_vcx = VisualTestContext::from_window(default_win.into(), cx);
         default_vcx.run_until_parked();
         let default_bounds = default_vcx
-            .debug_bounds("studio-search-pill")
-            .expect("default studio search bounds");
+            .debug_bounds("expanded-search-pill")
+            .expect("default expanded search bounds");
         assert!(
             default_bounds.size.width >= px(260.0),
-            "default Studio search bar must give long contextual placeholders room: {default_bounds:?}"
+            "default Expanded search bar must give long contextual placeholders room: {default_bounds:?}"
         );
         let _ = default_win.update(cx, |_, w, _| w.remove_window());
 
         let wide_win = cx.open_window(size(px(1600.0), px(800.0)), |w, cx| {
-            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
             Root::new(view, w, cx)
         });
         let mut wide_vcx = VisualTestContext::from_window(wide_win.into(), cx);
         wide_vcx.run_until_parked();
         let rest_bounds = wide_vcx
-            .debug_bounds("studio-search-pill")
+            .debug_bounds("expanded-search-pill")
             .expect("wide resting search bounds");
         assert!(
             rest_bounds.size.width >= px(380.0),
-            "wide Studio search bar should grow naturally into open header space: {rest_bounds:?}"
+            "wide Expanded search bar should grow naturally into open header space: {rest_bounds:?}"
         );
 
         wide_vcx.simulate_keystrokes("ctrl-k");
@@ -725,11 +729,11 @@ mod tests {
             wide_vcx.run_until_parked();
         }
         let focused_bounds = wide_vcx
-            .debug_bounds("studio-search-pill")
+            .debug_bounds("expanded-search-pill")
             .expect("wide focused search bounds");
         assert!(
             focused_bounds.size.width >= rest_bounds.size.width + px(40.0),
-            "focused Studio search bar should spring-expand: rest={rest_bounds:?}, focused={focused_bounds:?}"
+            "focused Expanded search bar should spring-expand: rest={rest_bounds:?}, focused={focused_bounds:?}"
         );
 
         // Escape while search is focused blurs search without kicking the user out of Archive.
@@ -746,7 +750,7 @@ mod tests {
             "first Escape should blur search without leaving Archive"
         );
         let blurred_bounds = wide_vcx
-            .debug_bounds("studio-search-pill")
+            .debug_bounds("expanded-search-pill")
             .expect("blurred search bounds");
         assert!(
             blurred_bounds.size.width <= rest_bounds.size.width + px(4.0),
@@ -755,12 +759,12 @@ mod tests {
 
         // Switching from populated Archive to empty Active must not vertically shift the AeroNote header.
         let populated_brand = wide_vcx
-            .debug_bounds("studio-brand-title")
+            .debug_bounds("expanded-brand-title")
             .expect("populated brand bounds");
         store.update(cx, |s, cx| s.set_tab(NoteTab::Active, cx));
         wide_vcx.run_until_parked();
         let empty_brand = wide_vcx
-            .debug_bounds("studio-brand-title")
+            .debug_bounds("expanded-brand-title")
             .expect("empty brand bounds");
         assert_eq!(
             populated_brand.origin, empty_brand.origin,
@@ -771,7 +775,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn compact_and_expanded_studio_share_single_store_without_state_loss(cx: &mut TestAppContext) {
+    fn compact_and_expanded_share_single_store_without_state_loss(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
         let note = engine
@@ -820,17 +824,18 @@ mod tests {
         });
         compact_vcx.run_until_parked();
 
-        // 2. Close Compact and open Expanded Studio (1080×700) on the SAME Entity<AppStore>.
+        // 2. Close Compact and open Expanded window (1080×700) on the SAME Entity<AppStore>.
         let _ = compact_handle.update(cx, |_, window, _| window.remove_window());
-        let studio_handle = cx.open_window(size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT)), |w, cx| {
-            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
-            Root::new(view, w, cx)
-        });
-        let mut studio_vcx = VisualTestContext::from_window(studio_handle.into(), cx);
-        studio_vcx.run_until_parked();
+        let expanded_handle =
+            cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+                let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+                Root::new(view, w, cx)
+            });
+        let mut expanded_vcx = VisualTestContext::from_window(expanded_handle.into(), cx);
+        expanded_vcx.run_until_parked();
 
         // Verify zero state loss across Compact -> Expanded transition.
-        store.read_with(&studio_vcx, |s, _| {
+        store.read_with(&expanded_vcx, |s, _| {
             assert_eq!(s.selected_note_id, Some(note.id()));
             assert_eq!(s.editor_mode, EditorViewMode::Preview);
             assert_eq!(s.search_query, "Hyprland");
@@ -843,15 +848,15 @@ mod tests {
             assert!(active.body.contains("Persisted across Expand"));
         });
 
-        // Exercise every Studio destination to guarantee clean rendering across all panels.
+        // Exercise every Expanded destination to guarantee clean rendering across all panels.
         for dest in [
             NavDestination::Sync,
             NavDestination::Mcp,
             NavDestination::Settings,
             NavDestination::Notes,
         ] {
-            store.update(&mut studio_vcx, |s, cx| s.set_nav(dest, cx));
-            studio_vcx.run_until_parked();
+            store.update(&mut expanded_vcx, |s, cx| s.set_nav(dest, cx));
+            expanded_vcx.run_until_parked();
         }
 
         engine.shutdown();
@@ -859,7 +864,7 @@ mod tests {
 
     #[gpui::test]
     #[allow(clippy::too_many_lines)]
-    fn expanded_studio_enforces_body_only_vertical_scrolling_invariant(cx: &mut TestAppContext) {
+    fn expanded_window_enforces_body_only_vertical_scrolling_invariant(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
 
@@ -867,7 +872,7 @@ mod tests {
         for i in 1..=180 {
             let _ = writeln!(
                 long_body,
-                "Paragraph line {i}: testing that Expanded Studio chrome stays strictly pinned while only the body scrolls."
+                "Paragraph line {i}: testing that Expanded chrome stays strictly pinned while only the body scrolls."
             );
         }
         let note = engine
@@ -893,11 +898,12 @@ mod tests {
         });
 
         let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
-        let studio_handle = cx.open_window(size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT)), |w, cx| {
-            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
-            Root::new(view, w, cx)
-        });
-        let mut vcx = VisualTestContext::from_window(studio_handle.into(), cx);
+        let expanded_handle =
+            cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+                let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+                Root::new(view, w, cx)
+            });
+        let mut vcx = VisualTestContext::from_window(expanded_handle.into(), cx);
         store.update(&mut vcx, |s, cx| {
             s.select_note(note.id(), false, cx);
             s.set_editor_mode(EditorViewMode::Edit, cx);
@@ -910,23 +916,25 @@ mod tests {
             store.update(&mut vcx, |s, cx| s.set_editor_mode(mode, cx));
             vcx.run_until_parked();
 
-            let rail = vcx.debug_bounds("studio-orbit-rail").expect("rail bounds");
+            let rail = vcx
+                .debug_bounds("expanded-orbit-rail")
+                .expect("rail bounds");
             let shelf = vcx
-                .debug_bounds("studio-notes-shelf")
+                .debug_bounds("expanded-notes-shelf")
                 .expect("shelf bounds");
             let inspector = vcx
-                .debug_bounds("studio-inspector")
+                .debug_bounds("expanded-inspector")
                 .expect("inspector bounds");
             let title = vcx
-                .debug_bounds("studio-title-header")
+                .debug_bounds("expanded-title-header")
                 .expect("title bounds");
             let body = vcx
-                .debug_bounds("studio-body-scroll")
+                .debug_bounds("expanded-body-scroll")
                 .expect("body scroll bounds");
 
             // 1. Rail stays pinned at exact 74px width & full window height.
             assert_eq!(rail.size.width, px(74.0));
-            assert!(rail.bottom() <= px(STUDIO_HEIGHT + 1.0));
+            assert!(rail.bottom() <= px(EXPANDED_HEIGHT + 1.0));
 
             // 2. Shelf sits strictly at top right of rail, never pushed off-screen.
             assert!(shelf.origin.y >= px(0.0));
@@ -934,25 +942,25 @@ mod tests {
 
             // 3. Inspector sits pinned directly below shelf, constrained to window height.
             assert!(inspector.origin.y >= shelf.bottom() - px(1.0));
-            assert!(inspector.bottom() <= px(STUDIO_HEIGHT + 1.0));
+            assert!(inspector.bottom() <= px(EXPANDED_HEIGHT + 1.0));
 
             // 4. Title sits cleanly below shelf with full descender height.
             assert!(title.origin.y >= shelf.bottom() - px(1.0));
             assert!(
                 title.size.height >= px(58.0),
-                "Studio title header must have full height for descenders in {mode:?}: {title:?}"
+                "Expanded title header must have full height for descenders in {mode:?}: {title:?}"
             );
             if mode == EditorViewMode::Edit {
                 assert!(body.origin.y >= title.bottom() - px(1.0));
                 let fmt = vcx
-                    .debug_bounds("studio-format-strip")
+                    .debug_bounds("expanded-format-strip")
                     .expect("format strip bounds");
                 assert!(
                     fmt.origin.y >= body.bottom() - px(1.0),
-                    "Studio format bar should sit cleanly below body: body={body:?}, fmt={fmt:?}"
+                    "Expanded format bar should sit cleanly below body: body={body:?}, fmt={fmt:?}"
                 );
             } else {
-                // Option A: in Preview mode, the wrapping title sits inside the top of `studio-body-scroll`
+                // Option A: in Preview mode, the wrapping title sits inside the top of `expanded-body-scroll`
                 // so long titles wrap naturally and scroll with the note instead of clipping!
                 assert!(
                     title.origin.y >= body.origin.y - px(1.0)
@@ -962,14 +970,14 @@ mod tests {
             }
 
             // 5. Critical invariant: even with 180 lines of body text, body viewport stays
-            // strictly bounded inside the 700px studio window without pushing chrome off-screen!
+            // strictly bounded inside the 700px expanded window without pushing chrome off-screen!
             assert!(
                 body.size.height > px(160.0),
                 "body scroll area must remain visible in {mode:?}: {body:?}"
             );
             assert!(
-                body.bottom() <= px(STUDIO_HEIGHT + 1.0),
-                "body overflowed past 700px studio window in {mode:?}: body={body:?}"
+                body.bottom() <= px(EXPANDED_HEIGHT + 1.0),
+                "body overflowed past 700px expanded window in {mode:?}: body={body:?}"
             );
         }
 
@@ -1038,13 +1046,13 @@ mod tests {
         assert!((before - after).abs() <= px(6.));
         store.update(cx, |s, cx| s.set_editor_mode(EditorViewMode::Edit, cx));
         let mut editor = None;
-        let studio = cx.open_window(size(px(STUDIO_WIDTH), px(STUDIO_HEIGHT)), |w, cx| {
-            let view = cx.new(|cx| StudioView::new(store.clone(), w, cx));
+        let expanded = cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
             editor = Some(view.read(cx).editor_for_test());
             Root::new(view, w, cx)
         });
-        let editor = editor.expect("studio editor");
-        let mut canvas = VisualTestContext::from_window(studio.into(), cx);
+        let editor = editor.expect("expanded editor");
+        let mut canvas = VisualTestContext::from_window(expanded.into(), cx);
         canvas.run_until_parked();
         editor.update(&mut canvas, |ed, cx| {
             ed.set_selected_range_with_direction(13..17, true, cx);
@@ -1489,8 +1497,8 @@ mod tests {
             s.save_active_edits(Some("Steps".to_owned()), Some("1. First".to_owned()), cx);
         });
 
-        let studio = cx.add_window(|window, cx| StudioView::new(store.clone(), window, cx));
-        studio
+        let expanded = cx.add_window(|window, cx| ExpandedView::new(store.clone(), window, cx));
+        expanded
             .update(cx, |view, window, cx| {
                 view.focus_body_for_test("1. First".len(), window, cx);
             })
@@ -1498,7 +1506,7 @@ mod tests {
         cx.run_until_parked();
 
         cx.dispatch_keystroke(
-            studio.into(),
+            expanded.into(),
             gpui::Keystroke::parse("enter").expect("enter"),
         );
         cx.run_until_parked();
@@ -1512,7 +1520,7 @@ mod tests {
 
         // Pressing Enter again on empty "2. " exits the list cleanly!
         cx.dispatch_keystroke(
-            studio.into(),
+            expanded.into(),
             gpui::Keystroke::parse("enter").expect("enter"),
         );
         cx.run_until_parked();
@@ -1792,14 +1800,14 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn studio_editor_supports_middle_click_autoscroll(cx: &mut TestAppContext) {
+    fn expanded_editor_supports_middle_click_autoscroll(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
         use gpui_component::Root;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
         let long_body = (1..=120)
-            .map(|n| format!("Line {n}: middle-click auto-scroll check in Studio editor"))
+            .map(|n| format!("Line {n}: middle-click auto-scroll check in Expanded editor"))
             .collect::<Vec<_>>()
             .join("\n");
         let note = engine
@@ -1823,20 +1831,20 @@ mod tests {
         });
         let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
         store.update(cx, |s, cx| s.select_note(note.id(), false, cx));
-        let mut studio_view = None;
+        let mut expanded_view = None;
         let handle = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
-            let v = cx.new(|cx| StudioView::new(store.clone(), window, cx));
-            studio_view = Some(v.clone());
+            let v = cx.new(|cx| ExpandedView::new(store.clone(), window, cx));
+            expanded_view = Some(v.clone());
             Root::new(v, window, cx)
         });
-        let studio = studio_view.expect("studio view");
+        let expanded = expanded_view.expect("expanded view");
         let mut view = VisualTestContext::from_window(handle.into(), cx);
         view.run_until_parked();
 
-        let editor = studio.read_with(&view, |v, _| v.editor_for_test());
+        let editor = expanded.read_with(&view, |v, _| v.editor_for_test());
         let bounds = view
-            .debug_bounds("studio-body-scroll")
-            .expect("studio body bounds");
+            .debug_bounds("expanded-body-scroll")
+            .expect("expanded body bounds");
         let anchor = bounds.center();
         let down = anchor + point(px(0.), px(90.));
         let mods = Modifiers::default();
@@ -1859,7 +1867,7 @@ mod tests {
         tick(&mut view);
         assert!(
             editor.read_with(&view, |e, _| e.scroll_offset().y) < px(0.),
-            "middle-click auto-scroll should scroll the Studio editor body"
+            "middle-click auto-scroll should scroll the Expanded editor body"
         );
         view.simulate_keystrokes("escape");
         tick(&mut view);
@@ -1902,7 +1910,7 @@ mod tests {
             s.set_editor_mode(EditorViewMode::Preview, cx);
         });
         let handle = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
-            let v = cx.new(|cx| StudioView::new(store.clone(), window, cx));
+            let v = cx.new(|cx| ExpandedView::new(store.clone(), window, cx));
             Root::new(v, window, cx)
         });
         let mut view = VisualTestContext::from_window(handle.into(), cx);
@@ -1919,7 +1927,7 @@ mod tests {
 
         // 2. Dragging across the preview title & body selects text cleanly via TextSelection.
         let title_bounds = view
-            .debug_bounds("studio-title-header")
+            .debug_bounds("expanded-title-header")
             .expect("preview title bounds");
         let start = point(title_bounds.left() + px(4.0), title_bounds.top() + px(18.0));
         let end = point(

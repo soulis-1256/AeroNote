@@ -98,11 +98,12 @@ updated_at: 2026-12-13T14:22:10Z
 
 - **Per-note `SyncEntry`:** `(id: NoteId, kind: PublicMd | PrivateEnc, filename, content_hash: [u8; 32], hlc: Hlc, is_deleted: bool, base_snapshot: Option<Vec<u8>>)`.
 - **Delta rules:**
-  - Equal hash & delete flag → no-op.
+  - Equal live file hashes → no content transfer; newer tombstones supersede older ones.
   - One side changed since `base_snapshot` → atomic fast-forward overwrite + snapshot update.
   - Concurrent public edit → HLC per-field frontmatter merge (tag set union) + `diffy::merge(base, local, remote)`. Overlapping body conflicts keep local intact and write `<slug> (conflict <peer>-<YYYY-MM-DD>).md` (`conflict_of: <id>`).
   - Concurrent locked private edit → both ciphertexts preserved (`private/<uuid>.conflict.<peer>.md.enc`) until unlocked.
-  - Edit vs. delete → newer edit wins; strictly newer delete preserves edited content as a recoverable copy rather than silently dropping text.
+  - Edit vs. delete → a newer edit wins; a newer deletion only removes the note if it matches the exact revision the deleting device saw, otherwise the live content is preserved as a recoverable copy.
+- **Forwarded deletions:** A device that never held the note stores the deleted revision's digest in the local tombstone's `content_hash` (or zeros if unknown). Over the wire, tombstones always send a zero `content_hash` and carry the deleted revision digest in `base_hash`, so deleted file bytes never need to be relayed.
 - **Synced path validation:** Incoming sync writes and deletes are validated against strict per-kind allowlists (`<slug>.md` or `archive/<slug>.md` for public notes, `private/vault.key` or `private/<name>.md.enc` for private entries, `attachments/*` and `private/attachments/*` for images) and reject path traversal, backslashes, drive prefixes, and `.aeronote/` paths.
 - **Tombstone GC:** Tombstones replicate deletions across peers and are pruned after `90` days (`TOMBSTONE_RETENTION_DAYS = 90`).
 
@@ -161,6 +162,6 @@ updated_at: 2026-12-13T14:22:10Z
   - Windows manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AeroNote`.
 - **Window Surfaces:**
   - Compact Popover: `396 × 550 px` (`app_id = "aeronote-popover"` on Hyprland with dynamic tray anchoring; `LayerShell` fallback elsewhere on Wayland; `PopUp` on Windows).
-  - Expanded Studio: `1080 × 700 px`, min `850 × 550 px` (`aeronote-studio` / `aeronote-expanded`).
+  - Expanded Window: `1080 × 700 px`, min `850 × 550 px` (`aeronote-expanded`).
 - **Local display IP detection:** On Linux, `local_display_ip()` parses `/proc/net/route` (filtering virtual, VPN, and container interfaces such as `hadal-*`, `wg*`, `tun*`, `docker*`, `tailscale*`, `br-*`, `veth*`) and uses a non-sending UDP route lookup against the physical LAN gateway so the host's real Ethernet/Wi-Fi IP is displayed even when a VPN or Docker bridge is active. Cross-platform `pick_display_ip()` prefers `192.168.0.0/16` ahead of non-Docker `172.16.0.0/12`, `10.0.0.0/8`, and `100.64.0.0/10`.
-- **Dux Matugen Sync (Linux):** Reads `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz. Maps `surface`, `surface_container`, `surface_container_high`, `primary_container`, `on_surface`, `on_surface_variant`, `outline_variant`, `primary`, and `on_primary` onto chrome/accent tokens while keeping the 5 distinct note tile colors untouched. Dynamically re-tints the 64×64 system tray icon from `theme.accent` via `gpui-tray`.
+- **Dux Matugen Sync (Linux):** Reads `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz. Maps `surface`, `surface_container`, `surface_container_high`, `primary_container`, `on_surface`, `on_surface_variant`, `outline_variant`, `primary`, and `on_primary` onto chrome/accent tokens while keeping dynamic OKLCH note card colors untouched. Dynamically re-tints the 64×64 system tray icon from `theme.accent` via `gpui-tray`.

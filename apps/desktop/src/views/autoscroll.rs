@@ -10,7 +10,7 @@ use gpui_component::{
     scroll::{AutoScroll, ScrollbarHandle},
 };
 
-use super::{compact::CompactView, orbit_icon, studio::StudioView};
+use super::{compact::CompactView, expanded::ExpandedView, orbit_icon};
 use crate::{
     store::{ActiveDialog, AppStore, EditorViewMode, NavDestination, NoteTab},
     theme::OrbitTheme,
@@ -103,8 +103,8 @@ fn enable_axis<E: InteractiveElement>(
         let view = root.read(cx).view().clone();
         if let Ok(compact) = view.clone().downcast::<CompactView>() {
             start(&compact, &handle, axis, event.position, window, cx);
-        } else if let Ok(studio) = view.downcast::<StudioView>() {
-            start(&studio, &handle, axis, event.position, window, cx);
+        } else if let Ok(expanded) = view.downcast::<ExpandedView>() {
+            start(&expanded, &handle, axis, event.position, window, cx);
         }
     })
 }

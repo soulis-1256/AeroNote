@@ -5,6 +5,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 // Cobalt-led Light Tokens (rooted in Folio #3D4DE5 cobalt, #FF7754 coral, #FFC243 marigold on warm paper)
 val OrbitLightSurface = Color(0xFFFAF9F6)
@@ -26,14 +31,6 @@ val OrbitLightDanger = Color(0xFFC42B2B)
 val OrbitLightDangerBg = Color(0xFFFDE8E8)
 val OrbitLightVaultStrip = Color(0xFFFFE6DE)
 
-val OrbitLightTiles = listOf(
-    Color(0xFFD6E0FF), // --tile0 cobalt sky
-    Color(0xFFFFE399), // --tile1 marigold
-    Color(0xFFFFCEC0), // --tile2 coral
-    Color(0xFFC7ECD9), // --tile3 sage mint
-    Color(0xFFEAE4D7), // --tile4 warm linen
-)
-
 // Cobalt-led Dark Tokens (rooted in Folio #7A90FF cobalt, #FF7754 coral, #FFC243 marigold on neutral charcoal)
 val OrbitDarkSurface = Color(0xFF141518)
 val OrbitDarkPanel = Color(0xFF1C1D22)
@@ -54,13 +51,71 @@ val OrbitDarkDanger = Color(0xFFFF8E8E)
 val OrbitDarkDangerBg = Color(0xFF451F24)
 val OrbitDarkVaultStrip = Color(0xFF331D18)
 
-val OrbitDarkTiles = listOf(
-    Color(0xFF242F5C), // --tile0 deep cobalt
-    Color(0xFF4D3D1C), // --tile1 deep marigold
-    Color(0xFF542B22), // --tile2 deep coral
-    Color(0xFF1D4036), // --tile3 deep sage
-    Color(0xFF38342D), // --tile4 warm espresso
-)
+private const val LIGHT_TILE_L = 0.905
+private const val LIGHT_TILE_C = 0.058
+private const val DARK_TILE_L = 0.335
+private const val DARK_TILE_C = 0.055
+
+private fun oklchToLinearRgb(l: Double, c: Double, hueRad: Double): Triple<Double, Double, Double> {
+    val a = c * cos(hueRad)
+    val b = c * sin(hueRad)
+    val lHat = l + 0.3963377774 * a + 0.2158037573 * b
+    val mHat = l - 0.1055613458 * a - 0.0638541728 * b
+    val sHat = l - 0.0894841775 * a - 1.2914855480 * b
+    val lc = lHat * lHat * lHat
+    val mc = mHat * mHat * mHat
+    val sc = sHat * sHat * sHat
+    return Triple(
+        4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc,
+        -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc,
+        -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc,
+    )
+}
+
+private fun inSrgbGamut(rgb: Triple<Double, Double, Double>): Boolean =
+    rgb.first in 0.0..1.0 && rgb.second in 0.0..1.0 && rgb.third in 0.0..1.0
+
+private fun linearToSrgbByte(channel: Double): Int {
+    val clamped = channel.coerceIn(0.0, 1.0)
+    val encoded = if (clamped <= 0.0031308) {
+        12.92 * clamped
+    } else {
+        1.055 * clamped.pow(1.0 / 2.4) - 0.055
+    }
+    return (encoded.coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
+}
+
+/**
+ * Computes the gamut-fitted OKLCH note card ARGB color for an 8-bit hue slot (0..255).
+ * Matches `aeronote_domain::note_tile_rgb` identically across Desktop and Android.
+ */
+fun noteTileArgb(hueIndex: Int, dark: Boolean): Int {
+    val slot = hueIndex and 0xFF
+    val l = if (dark) DARK_TILE_L else LIGHT_TILE_L
+    val c = if (dark) DARK_TILE_C else LIGHT_TILE_C
+    val hueRad = (slot.toDouble() / 256.0) * (2.0 * PI)
+    var rgb = oklchToLinearRgb(l, c, hueRad)
+    if (!inSrgbGamut(rgb)) {
+        var lo = 0.0
+        var hi = c
+        repeat(10) {
+            val mid = 0.5 * (lo + hi)
+            val candidate = oklchToLinearRgb(l, mid, hueRad)
+            if (inSrgbGamut(candidate)) {
+                lo = mid
+                rgb = candidate
+            } else {
+                hi = mid
+            }
+        }
+    }
+    val r = linearToSrgbByte(rgb.first)
+    val g = linearToSrgbByte(rgb.second)
+    val b = linearToSrgbByte(rgb.third)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+fun noteTileColor(hueIndex: Int, dark: Boolean): Color = Color(noteTileArgb(hueIndex, dark))
 
 val OrbitLightColorScheme = lightColorScheme(
     primary = OrbitLightAccent,
@@ -129,7 +184,6 @@ val OrbitDarkColorScheme = darkColorScheme(
 @Immutable
 data class OrbitExtendedColors(
     val isDark: Boolean,
-    val tiles: List<Color>,
     val vaultStrip: Color,
     val cardTagBg: Color,
     val tileInk: Color,
@@ -145,7 +199,7 @@ data class OrbitExtendedColors(
     val codeCommand: Color,
     val codeIdentifier: Color,
 ) {
-    fun tileColor(index: Int): Color = tiles[Math.floorMod(index, tiles.size)]
+    fun tileColor(index: Int): Color = noteTileColor(index, isDark)
 
     /** Deterministic semantic dot accent for a tag, matching Desktop `OrbitTheme::tag_fg`. */
     fun tagDotColor(tag: String): Color {
@@ -176,7 +230,6 @@ data class OrbitExtendedColors(
 
 val LightOrbitExtended = OrbitExtendedColors(
     isDark = false,
-    tiles = OrbitLightTiles,
     vaultStrip = OrbitLightVaultStrip,
     cardTagBg = Color(0x66FAF9F6),
     tileInk = OrbitLightInk,
@@ -195,7 +248,6 @@ val LightOrbitExtended = OrbitExtendedColors(
 
 val DarkOrbitExtended = OrbitExtendedColors(
     isDark = true,
-    tiles = OrbitDarkTiles,
     vaultStrip = OrbitDarkVaultStrip,
     cardTagBg = Color(0x47141518),
     tileInk = OrbitDarkInk,

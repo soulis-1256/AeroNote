@@ -24,8 +24,9 @@ use crate::autostart::{
 };
 use crate::theme::{OrbitTheme, sync_gpui_component_theme};
 use crate::tray::refresh_tray_menu;
+use crate::update::{self, Status as UpdateStatus};
 
-/// Number of Orbit color tiles visible simultaneously in the Expanded Studio shelf.
+/// Number of note color tiles visible simultaneously in the Expanded window shelf.
 pub const SHELF_VISIBLE_TILES: usize = 5;
 
 /// Minimum duration the Material 3 Expressive wavy sync indicator stays visible during
@@ -123,7 +124,7 @@ pub enum ActiveDialog {
     ConfirmBulkDelete,
     /// Note actions overflow dropdown (`Pin` / `Archive` / `Copy` / `Export` / `Add tag` / `Delete`).
     NoteMoreMenu(NoteId),
-    /// Right-click context menu on a note card in Compact or Studio.
+    /// Right-click context menu on a note card in Compact or Expanded.
     CardContextMenu {
         note_id: NoteId,
         pos: (i16, i16),
@@ -200,6 +201,7 @@ pub enum SettingsPickerKind {
 #[derive(Debug)]
 pub enum AsyncUiEvent {
     EngineEventReceived(EngineEvent),
+    UpdateFinished(UpdateStatus),
     Toast(String),
     SyncStateUpdated {
         force: bool,
@@ -227,7 +229,7 @@ pub enum AsyncUiEvent {
 }
 
 /// Single shared reactive GPUI state entity (`Entity<AppStore>`) observed simultaneously by
-/// both the Compact Tray Popover and the Expanded Studio window.
+/// both the Compact Tray Popover and the Expanded window.
 ///
 /// Swapping Compact ↔ Expanded preserves the exact active note, unsaved edits, editor mode,
 /// search filter, and Private Vault unlocked session with zero state loss.
@@ -244,6 +246,8 @@ pub struct AppStore {
     pub compact_editing: bool,
 
     pub settings: AppSettings,
+    pub update: UpdateStatus,
+    next_update_check: Instant,
     palette: Option<(bool, OrbitTheme)>,
     pub trash: Vec<aeronote_app::TrashItem>,
     pub device_name: String,
@@ -265,7 +269,7 @@ pub struct AppStore {
     pub save_error: Option<String>,
     pub inspector_tags_expanded: bool,
 
-    // Focus & modal synchronization nonces observed by CompactView / StudioView
+    // Focus & modal synchronization nonces observed by CompactView / ExpandedView
     pub focus_title_nonce: u64,
     pub dialog_open_nonce: u64,
     pub dialog_close_nonce: u64,
@@ -369,6 +373,8 @@ impl AppStore {
                 None
             },
             trash: Vec::new(),
+            update: UpdateStatus::Idle,
+            next_update_check: Instant::now(),
             settings,
             device_name,
             search_query: String::new(),
@@ -421,7 +427,7 @@ impl AppStore {
             image_cache: Mutex::new(HashMap::new()),
         };
         store.reload_all_sync();
-        // Auto-select first note in Expanded Studio if vault already has notes
+        // Auto-select first note in Expanded view if vault already has notes
         if let Some(first) = store.notes.first() {
             let first_id = first.id;
             if let Ok(note) = store.engine.get_note(first_id) {
@@ -625,6 +631,9 @@ impl AppStore {
     #[allow(clippy::too_many_lines)]
     pub fn tick_1s(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
+        if self.settings.check_for_updates && Instant::now() >= self.next_update_check {
+            self.check_for_updates(cx);
+        }
         if self.settings.matugen
             && let Some(palette) = crate::theme::dux_palette()
             && self.palette != Some(palette)
@@ -2998,6 +3007,51 @@ impl AppStore {
     // Settings mutations
     // -------------------------------------------------------------------------
 
+    pub const fn update_available(&self) -> bool {
+        matches!(
+            self.update,
+            UpdateStatus::Available(_) | UpdateStatus::Managed(_)
+        )
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update,
+            UpdateStatus::Checking | UpdateStatus::Installing | UpdateStatus::Installed(_)
+        ) {
+            return;
+        }
+        self.next_update_check = Instant::now() + Duration::from_hours(24);
+        self.update = UpdateStatus::Checking;
+        let tx = self.async_tx.clone();
+        self.tokio.spawn_blocking(move || {
+            let _ = tx.send(AsyncUiEvent::UpdateFinished(UpdateStatus::check()));
+        });
+        cx.notify();
+    }
+
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateStatus::Available(release) = &self.update else {
+            return;
+        };
+        let release = release.clone();
+        self.update = UpdateStatus::Installing;
+        let tx = self.async_tx.clone();
+        self.tokio.spawn_blocking(move || {
+            let status = match update::install(&release) {
+                Ok(()) => UpdateStatus::Installed(release.tag().into()),
+                Err(error) => {
+                    tracing::warn!("Update failed: {error}");
+                    UpdateStatus::Failed(
+                        "Couldn’t install the update. Check your connection and folder permissions.",
+                    )
+                }
+            };
+            let _ = tx.send(AsyncUiEvent::UpdateFinished(status));
+        });
+        cx.notify();
+    }
+
     pub fn set_preference(
         &mut self,
         change: impl FnOnce(&mut aeronote_app::AppSettings),
@@ -3167,6 +3221,13 @@ impl AppStore {
                     cx.notify();
                 }
             },
+            AsyncUiEvent::UpdateFinished(status) => {
+                self.update = status;
+                if self.update_available() && self.nav != NavDestination::Settings {
+                    self.show_toast("Update available in Settings", cx);
+                }
+                cx.notify();
+            }
             AsyncUiEvent::Toast(msg) => {
                 self.show_toast(msg, cx);
             }

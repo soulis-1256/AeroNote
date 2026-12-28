@@ -46,7 +46,7 @@ impl DeviceIdentityConfig {
             })?;
             // Validate seed decodes to 32 bytes.
             let seed = parsed.secret_seed_bytes()?;
-            // Upgrade legacy generic placeholder names to a memorable LocalSend-style name.
+            // Replace blank or generic placeholder names with a friendly generated name.
             if matches!(
                 parsed.device_name.trim(),
                 "" | "AeroNote Android" | "AeroNote Desktop"
@@ -231,6 +231,8 @@ pub struct AppSettings {
     pub biometric_unlock: bool,
     /// Enable automatic LAN Wi-Fi sync with paired peers.
     pub auto_sync_wifi: bool,
+    /// Opt in to checking GitHub for new desktop releases.
+    pub check_for_updates: bool,
     /// Android 12+ Material You dynamic color toggle.
     pub dynamic_color: bool,
     /// Whether the MCP server integration is enabled.
@@ -264,6 +266,7 @@ impl Default for AppSettings {
             auto_lock_minutes: 5,
             biometric_unlock: true,
             auto_sync_wifi: true,
+            check_for_updates: false,
             dynamic_color: false,
             mcp_enabled: true,
             mcp_allow_writes: false,
@@ -460,17 +463,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_settings_with_tray_anchor_still_deserializes() {
+    fn unknown_settings_keys_are_ignored_on_load() {
         let raw = r#"
             theme_mode = "dark"
-            tray_anchor = "left"
+            removed_option = "left"
             hide_on_blur = true
             auto_lock_minutes = 10
         "#;
-        let parsed: AppSettings = toml::from_str(raw).expect("parse legacy settings.toml");
+        let parsed: AppSettings = toml::from_str(raw).expect("parse settings.toml");
         assert_eq!(parsed.theme_mode, ThemeMode::Dark);
         assert!(parsed.hide_on_blur);
         assert_eq!(parsed.auto_lock_minutes, 10);
+        assert!(!parsed.check_for_updates);
     }
 
     #[test]
@@ -483,9 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn default_settings_keep_autostart_and_mcp_writes_opt_in() {
+    fn default_settings_keep_autostart_updates_and_mcp_writes_opt_in() {
         let defaults = AppSettings::default();
         assert!(!defaults.start_on_startup);
+        assert!(!defaults.check_for_updates);
         assert!(!defaults.mcp_allow_writes);
         assert!(!defaults.mcp_http_enabled);
     }

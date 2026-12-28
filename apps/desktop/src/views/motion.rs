@@ -178,7 +178,7 @@ impl RenderOnce for ExpressiveIconButton {
     }
 }
 
-/// Material 3 Expressive icon toggle button (Compact top bar & Studio navigation rail):
+/// Material 3 Expressive icon toggle button (Compact top bar & Expanded navigation rail):
 /// smoothly spring-morphs circle ↔ expressive squircle and blends background & icon colors
 /// on selection, while keeping hover and press states responsive and tactile.
 #[derive(IntoElement)]
@@ -321,7 +321,7 @@ pub(super) struct SearchBarColors {
     pub clear_hover_bg: Hsla,
 }
 
-/// Material 3 Expressive search bar shared by Expanded Studio and Compact Popover:
+/// Material 3 Expressive search bar shared by Expanded window and Compact Popover:
 /// spring-morphs corners (full pill ↔ expressive rounded rectangle), blends surface, border,
 /// and search icon accents on hover/focus/active query, hides the shortcut keycap while
 /// focused, and optionally expands smoothly into available header space.
@@ -777,7 +777,7 @@ pub(super) fn install_editor_scrollbar(
 }
 
 /// Keep horizontal shelf wheel momentum local to the viewport without re-rendering
-/// the full Studio editor. Converts both horizontal and vertical wheel/trackpad input
+/// the Expanded editor. Converts both horizontal and vertical wheel/trackpad input
 /// into horizontal scrolling, while yielding immediately to direct scrollbar drags.
 #[derive(IntoElement)]
 pub(super) struct SmoothHorizontalScroll {
@@ -933,7 +933,7 @@ impl RenderOnce for SmoothHorizontalScroll {
     }
 }
 
-/// Custom ultra-slim Material 3 Expressive horizontal scrollbar for the Studio shelf.
+/// Custom ultra-slim Material 3 Expressive horizontal scrollbar for the Expanded shelf.
 ///
 /// - Idle: whisper-thin `3px` capsule thumb on a transparent track (hidden when no overflow).
 /// - Hover / Drag: smoothly springs to `5.5px` with a soft translucent track and accent drag tint.

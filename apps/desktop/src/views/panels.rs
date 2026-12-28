@@ -747,10 +747,10 @@ pub fn render_sync_panel(
                     .gap(px(6.0))
                     .child(
                         div()
-                            .id(SharedString::from(format!("studio-sync-tip-{suffix}")))
+                            .id(SharedString::from(format!("expanded-sync-tip-{suffix}")))
                             .orbit_tooltip(sync_tip)
                             .child(pill_btn(
-                                SharedString::from(format!("studio-sync-peer-{suffix}")),
+                                SharedString::from(format!("expanded-sync-peer-{suffix}")),
                                 "Sync",
                                 Some("sync"),
                                 34.0,
@@ -777,7 +777,7 @@ pub fn render_sync_panel(
                             )),
                     )
                     .child(icon_btn_tip(
-                        SharedString::from(format!("studio-info-peer-{suffix}")),
+                        SharedString::from(format!("expanded-info-peer-{suffix}")),
                         "info",
                         "Device info",
                         34.0,
@@ -793,7 +793,7 @@ pub fn render_sync_panel(
                         },
                     ))
                     .child(icon_btn_tip(
-                        SharedString::from(format!("studio-unpair-peer-{suffix}")),
+                        SharedString::from(format!("expanded-unpair-peer-{suffix}")),
                         "trash",
                         "Unpair device",
                         34.0,
@@ -1544,7 +1544,7 @@ pub fn render_settings_panel(
             },
             ConnectedSegment {
                 id: "open-preview-full",
-                label: "Full",
+                label: "Expanded",
                 selected: preview_full,
                 on_click: Rc::new(move |cx| {
                     st_preview_full.update(cx, |s, cx| {
@@ -1728,7 +1728,7 @@ pub fn render_settings_panel(
             },
             ConnectedSegment {
                 id: "launch-full",
-                label: "Full",
+                label: "Expanded",
                 selected: window_mode == aeronote_app::WindowPreference::Full,
                 on_click: Rc::new(move |cx| {
                     st_win_full.update(cx, |s, cx| {
@@ -1943,6 +1943,57 @@ pub fn render_settings_panel(
         theme,
     );
 
+    let (description, action) = state.update.presentation();
+    let control = action.map_or_else(
+        || div().into_any_element(),
+        |label| {
+            let install = matches!(state.update, crate::update::Status::Available(_));
+            let managed = matches!(state.update, crate::update::Status::Managed(_));
+            let store = store.clone();
+            tonal_action_btn("set-update", label, theme, move |_, _, cx| {
+                if managed {
+                    cx.open_url(crate::update::RELEASES);
+                } else if install {
+                    store.update(cx, AppStore::install_update);
+                } else {
+                    store.update(cx, AppStore::check_for_updates);
+                }
+            })
+        },
+    );
+    let store_updates = store.clone();
+    let updates = expressive_group(
+        vec![
+            setting_row(
+                Some("download"),
+                concat!("AeroNote v", env!("CARGO_PKG_VERSION")),
+                &description,
+                control,
+                theme,
+            ),
+            setting_row(
+                Some("clock"),
+                "Automatic checks",
+                "Check at startup and once a day. Always asks before downloading.",
+                orbit_switch(
+                    "set-auto-update",
+                    state.settings.check_for_updates,
+                    theme,
+                    move |_, _, cx| {
+                        store_updates.update(cx, |s, cx| {
+                            s.set_preference(
+                                |prefs| prefs.check_for_updates = !prefs.check_for_updates,
+                                cx,
+                            );
+                        });
+                    },
+                ),
+                theme,
+            ),
+        ],
+        theme,
+    );
+
     let content = div()
         .max_w(px(660.0))
         .w_full()
@@ -1954,7 +2005,8 @@ pub fn render_settings_panel(
         .child(settings_section("Storage", storage, theme))
         .child(settings_section("Window & Tray", window_tray, theme))
         .child(settings_section("Private Notes", vault_sec, theme))
-        .child(settings_section("Sync", lan_sec, theme));
+        .child(settings_section("Sync", lan_sec, theme))
+        .child(settings_section("Updates", updates, theme));
 
     div()
         .id("settings-panel-scroll")
@@ -4529,7 +4581,7 @@ fn settings_section(title: &str, card: Div, theme: &OrbitTheme) -> Div {
 }
 
 /// Material 3 Expressive segmented card stack (`20px` outer corners, `6px` inner corners,
-/// `3px` gap between cards, zero horizontal divider lines — matching Android Settings 1:1).
+/// `3px` gap between cards, zero horizontal divider lines, matching Android Settings 1:1).
 fn expressive_group(rows: Vec<Div>, theme: &OrbitTheme) -> Div {
     let count = rows.len();
     let mut stack = div().w_full().flex().flex_col().gap(px(3.0));

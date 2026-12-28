@@ -92,6 +92,8 @@ pub enum PrimaryAfterConflict {
     DeleteOriginal {
         /// Winning delete HLC.
         hlc: Hlc,
+        /// Revision seen by the device that deleted this note.
+        deleted_hash: Option<[u8; 32]>,
     },
 }
 
@@ -317,6 +319,18 @@ pub fn merge_public_docs(
     })
 }
 
+// Relayed tombstones store the deleted revision's digest in `content_hash` when no local
+// snapshot exists, allowing peers to keep forwarding it without copying deleted file bytes.
+pub(crate) fn snapshot_hash(entry: &SyncEntry) -> Option<[u8; 32]> {
+    entry
+        .base_snapshot
+        .as_deref()
+        .map(|b| *blake3::hash(b).as_bytes())
+        .or_else(|| {
+            (entry.is_deleted && entry.content_hash != [0; 32]).then_some(entry.content_hash)
+        })
+}
+
 /// Core state machine reconciling one note between local and remote peers.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn reconcile_note(
@@ -346,15 +360,14 @@ pub fn reconcile_note(
             })
         }
         (Some((l_meta, l_bytes)), Some((r_meta, r_bytes))) => {
-            let local_base_hash = l_meta
-                .base_snapshot
-                .as_deref()
-                .map(|b| *blake3::hash(b).as_bytes());
+            let local_base_hash = snapshot_hash(l_meta);
 
             // 1. Already converged on content? Still propagate clean untitled -> slug renames!
-            if l_meta.is_deleted == r_meta.is_deleted && l_meta.content_hash == r_meta.content_hash
+            if !l_meta.is_deleted
+                && !r_meta.is_deleted
+                && l_meta.content_hash == r_meta.content_hash
             {
-                if !l_meta.is_deleted && l_meta.filename != r_meta.filename {
+                if l_meta.filename != r_meta.filename {
                     let local_untitled = is_untitled_filename(&l_meta.filename);
                     let remote_untitled = is_untitled_filename(&r_meta.filename);
                     if (local_untitled && !remote_untitled)
@@ -373,9 +386,7 @@ pub fn reconcile_note(
                         return Ok(ReconcileOutcome::PushLocal);
                     }
                 }
-                let update_base = if !l_meta.is_deleted
-                    && !l_meta.kind.is_attachment()
-                    && l_meta.base_snapshot.is_none()
+                let update_base = if !l_meta.kind.is_attachment() && l_meta.base_snapshot.is_none()
                 {
                     l_bytes.map(ToOwned::to_owned)
                 } else {
@@ -437,11 +448,8 @@ pub fn reconcile_note(
                 let remote_bytes = r_bytes.ok_or_else(|| {
                     DomainError::SyncFailure(format!("missing remote bytes for {}", r_meta.id))
                 })?;
-                // If local deleted the exact version remote still holds (or legacy tombstone
-                // where remote never edited since last sync) -> clean delete propagation!
-                let remote_is_unmodified_target = local_base_hash == Some(r_meta.content_hash)
-                    || (local_base_hash.is_none() && remote_base_hash == Some(r_meta.content_hash));
-                if remote_is_unmodified_target && l_meta.hlc >= r_meta.hlc {
+                // Only an exact match proves the deleting device saw this version.
+                if local_base_hash == Some(r_meta.content_hash) && l_meta.hlc >= r_meta.hlc {
                     return Ok(ReconcileOutcome::PushLocal);
                 }
                 if r_meta.hlc > l_meta.hlc {
@@ -462,7 +470,10 @@ pub fn reconcile_note(
                     codec,
                 )?;
                 return Ok(ReconcileOutcome::ConflictPreserved {
-                    primary: PrimaryAfterConflict::DeleteOriginal { hlc: l_meta.hlc },
+                    primary: PrimaryAfterConflict::DeleteOriginal {
+                        hlc: l_meta.hlc,
+                        deleted_hash: local_base_hash,
+                    },
                     conflict_copy: copy,
                 });
             }
@@ -472,11 +483,8 @@ pub fn reconcile_note(
                 let local_bytes = l_bytes.ok_or_else(|| {
                     DomainError::SyncFailure(format!("missing local bytes for {}", l_meta.id))
                 })?;
-                // If remote deleted the exact version local still holds (or legacy tombstone
-                // where local never edited since last sync) -> clean delete fast-forward!
-                let local_is_unmodified_target = remote_base_hash == Some(l_meta.content_hash)
-                    || (remote_base_hash.is_none() && local_base_hash == Some(l_meta.content_hash));
-                if local_is_unmodified_target && r_meta.hlc >= l_meta.hlc {
+                // Only an exact match proves the deleting device saw this version.
+                if remote_base_hash == Some(l_meta.content_hash) && r_meta.hlc >= l_meta.hlc {
                     return Ok(ReconcileOutcome::AcceptRemoteDelete { hlc: r_meta.hlc });
                 }
                 if l_meta.hlc > r_meta.hlc {
@@ -492,7 +500,10 @@ pub fn reconcile_note(
                     codec,
                 )?;
                 return Ok(ReconcileOutcome::ConflictPreserved {
-                    primary: PrimaryAfterConflict::DeleteOriginal { hlc: r_meta.hlc },
+                    primary: PrimaryAfterConflict::DeleteOriginal {
+                        hlc: r_meta.hlc,
+                        deleted_hash: remote_base_hash,
+                    },
                     conflict_copy: copy,
                 });
             }

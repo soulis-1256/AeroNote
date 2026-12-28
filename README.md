@@ -5,74 +5,59 @@
 <h1 align="center">AeroNote</h1>
 
 <p align="center">
-  A fast, local-first Markdown notes app for Linux, Windows, and Android - with plain <code>.md</code> files, direct local network sync, an encrypted Private Vault, and built-in MCP support for AI assistants.
+  A fast, local-first Markdown notes app for Linux, Windows, and Android: plain <code>.md</code> files, direct local network sync, an encrypted Private Vault, and built-in MCP support for AI assistants.
 </p>
 
-![AeroNote - Expanded Studio and Compact Tray Popover](assets/aeronote-preview.png)
+![AeroNote: Expanded window and Compact tray popover](assets/aeronote-preview.png)
 
 ---
 
 ## Features
 
-- **Plain Markdown files & local images** - active notes live as `.md` files in your vault folder, archived notes live in `archive/`, and images live in `attachments/` (or encrypted in `private/attachments/` for private notes). Open and edit your notes in AeroNote, Neovim, Obsidian, or any text editor - no proprietary database or lock-in.
-- **Native on Desktop & Android** - lightweight Rust GPUI desktop app that lives in your system tray as a quick popover and expands into a full studio workspace, paired with a native Jetpack Compose Android app sharing the same Rust engine.
-- **Direct local sync (zero cloud)** - syncs encrypted peer-to-peer over your local network (Ethernet, Wi-Fi, or Tailscale) via QR code or 6-digit PIN pairing, with automatic 3-way Markdown merging and an inline conflict resolver if multiple devices edit the same lines.
-- **Private Vault** - lock sensitive notes behind a quick 4-digit PIN (and fingerprint/biometric unlock on Android). Private notes stay encrypted on disk and in LAN sync traffic while staying hidden from plain-text search, widgets, and MCP. *(Designed for fast day-to-day privacy rather than resisting offline brute-forcing if `private/vault.key` is exfiltrated.)*
-- **Desktop theme sync** - built-in Light and Dark themes plus live Dux / Matugen desktop color sync on Linux (including the system tray icon) while keeping your 5 distinct note card colors intact.
-- **Built-in MCP server** - let AI assistants search, read, create, and update your notes directly (with an AI-edited badge on touched notes and your Private Vault locked off by default).
+- **Plain Markdown files & local images:** notes live as standard `.md` files in your vault folder, archived notes live in `archive/`, and pasted or attached images live in `attachments/` (or encrypted in `private/attachments/`). Edit them in AeroNote, Neovim, Obsidian, or any text editor, with no proprietary database or lock-in.
+- **Native on Desktop & Android:** a lightweight Rust GPUI desktop app that opens as a compact tray popover or an expanded desktop window, paired with a native Jetpack Compose Android app and home-screen widget sharing the same Rust core.
+- **Direct local sync (zero cloud):** encrypted peer-to-peer sync over your local network (Ethernet, Wi-Fi, or Tailscale) using QR code or 6-digit PIN pairing, automatic 3-way Markdown merging, and an inline conflict resolver.
+- **Private Vault:** lock sensitive notes and images behind a 4-digit PIN (plus biometric unlock on Android). Private items stay encrypted on disk and in sync traffic while remaining hidden from search, widgets, and MCP. *(Built for quick everyday privacy; see [docs/SPEC.md](docs/SPEC.md) for the threat model.)*
+- **Adaptive themes:** built-in Light and Dark themes, live Dux / Matugen desktop color sync on Linux (including the tray icon), and Material You on Android, without washing out dynamic note card colors.
+- **Built-in MCP server:** let AI assistants search, read, create, and edit notes directly, with an AI-edited badge on touched notes and your Private Vault locked off by default.
 
 ---
 
 ## Download & Install
 
-Prebuilt packages are published on [GitHub Releases](https://github.com/soulis-1256/AeroNote/releases) for **Linux (x86_64)**, **Windows (x86_64)**, and **Android (ARM64)** *(macOS is not currently targeted)*:
+Prebuilt packages are available on [GitHub Releases](https://github.com/soulis-1256/AeroNote/releases) for **Linux (x86_64)**, **Windows (x86_64)**, and **Android (ARM64)** *(macOS is not currently targeted)*:
 
 - **Arch / CachyOS:** `sudo pacman -U ./aeronote-*.pkg.tar.zst`
 - **Debian / Ubuntu:** `sudo apt install ./aeronote_*_amd64.deb`
 - **Fedora / RHEL:** `sudo dnf install ./aeronote-*.x86_64.rpm`
-- **Any Linux distro:** `bash scripts/install.sh --from-release` (installs binary, `.desktop` launcher, and icons into `~/.local`)
+- **Any Linux distro:** download `install.sh` from Releases and run `bash install.sh --from-release` (installs the binary, `.desktop` launcher, and icons into `~/.local`), or extract `aeronote-*-linux-x86_64.tar.gz`
 - **Windows:** extract `aeronote-*-windows-x86_64.zip` and run `aeronote.exe`
 - **Android:** sideload `aeronote-*-android.apk`
 
-### Build from Source
+### Updating
 
-Linux desktop builds require Rust (`cargo`, `rustc`), `lld`, and standard desktop graphics headers:
+Open **Settings → Updates** to check GitHub for new releases, or enable **Automatic checks** (off by default) to check in the background. Updates never download without your confirmation, and checks only fetch release metadata. No notes, vault paths, or device IDs are ever sent.
 
-- **Arch / CachyOS:** `base-devel lld pkgconf wayland libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 vulkan-headers dbus openssl`
-- **Debian / Ubuntu (22.04+):** `build-essential lld pkg-config libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libudev-dev libdbus-1-dev libssl-dev`
-- **Fedora:** `gcc lld pkgconf wayland-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel freetype-devel vulkan-loader-devel dbus-devel openssl-devel`
+- **Linux (user install) & Windows (ZIP):** click **Install**, then quit AeroNote from the tray and reopen it. The previous binary is kept alongside it as `aeronote.previous` (or `aeronote.exe.previous`) if you ever want to roll back.
+- **Linux system packages:** click **Releases** to grab the new package and install it with your package manager.
+- **Android:** tap **Download**, then **Install** to update through Android's installer (grant install permission for AeroNote if prompted).
 
-Build locally with the root [`Makefile`](Makefile) or `./scripts/install.sh`:
+Downloads are verified by file size and SHA-256 against GitHub's release metadata over HTTPS, in addition to Android's app signing checks.
 
-```bash
-make desktop-run       # Build release binary, install to ~/.local (with .desktop & icons), and launch
-make android-apk-debug # Build an unsigned debug Android APK (no keystore required)
-make android-apk       # Build signed Android release APK (requires keystore config)
-make android-run       # Build and install signed APK over ADB
-```
+---
 
-### Notes, Images, and Archive
+## Everyday Usage
 
-Paste, drag-and-drop, or attach PNG, JPEG, WebP, or GIF images directly into any note. Public images are saved in `attachments/` with standard Markdown links; private note images are encrypted in `private/attachments/` and decrypted only in memory while unlocked.
-
-Choose **Archive** to move a public note into `archive/` indefinitely. Open **Archive** and choose **Unarchive** to bring it back. Deleted notes go to **Trash**, where each entry shows the time remaining until automatic removal.
-
-Use the lock button to open **Private**. Its notes, search, tags, images, and archive are separate. New notes and checklists created here are private. On desktop, click the lock icon or press **Ctrl+L** to lock and return to regular notes.
-
-### Android home screen widget
-
-The smallest widget starts a new note or checklist. Resize it to see recent public notes and previews. Pin a public checklist and give the widget enough height to check off its first two tasks directly. Android 12 and newer support scrolling through the most recent 12 notes. Archived and private notes stay off the home screen.
-
-### Desktop windows and keyboard shortcuts
-
-Choose **Settings → Window & Tray → Default window** to control which window opens from the launcher or tray. **Compact** opens the fixed-size tray window, **Full window** opens the resizable editor, and **Remember last used** reopens the last mode. **Ctrl+E** switches between the two. Launch at login starts AeroNote in the background.
-
-Global keyboard shortcuts are optional and configured in your desktop environment. Bind `aeronote toggle` to show the default window or hide the current one. Use `aeronote toggle --expanded` to request the full window explicitly. For example, on Hyprland
+- **Images, Archive & Trash:** paste, drag-and-drop, or attach PNG, JPEG, WebP, or GIF images into any note. Archiving moves a public note into `archive/`; deleting moves it to **Trash** until automatic cleanup.
+- **Private Vault:** click the lock icon to switch into **Private** (with separate notes, tags, images, and archive). Press **Ctrl+L** on desktop to lock and return to regular notes.
+- **Desktop windows & hotkeys:** configure **Compact**, **Expanded**, or **Last used** under **Settings → Window & Tray → Default window**, and press **Ctrl+E** to switch modes. You can also bind global hotkeys in your desktop environment. For example, on Hyprland:
 
 ```conf
 bind = SUPER, N, exec, aeronote toggle
 bind = SUPER SHIFT, N, exec, aeronote toggle --expanded
 ```
+
+- **Android widget:** starts as a quick-capture shortcut and expands to show recent public notes (scrollable on Android 12+). Pin a public checklist and resize the widget to check off tasks right from your home screen; archived and private notes never appear there.
 
 ---
 
@@ -91,19 +76,36 @@ Point any MCP-compatible client at `aeronote mcp --stdio`:
 }
 ```
 
-When the desktop app is running, edits stream straight through it so open notes update live and sync automatically to your phone. MCP starts in **read-only mode** by default; toggle **Allow writes** or the optional loopback HTTP endpoint (`127.0.0.1:3737/mcp`) from **Settings → AI Assistant (MCP)**.
+When the desktop app is running, edits stream straight through it so open notes refresh live and sync to your phone automatically. MCP starts **read-only** by default; enable **Allow writes** or the optional loopback HTTP endpoint (`127.0.0.1:3737/mcp`) in **Settings → AI Assistant (MCP)**.
+
+---
+
+## Build from Source
+
+Linux desktop builds require Rust (`cargo`, `rustc`), `lld`, and standard desktop graphics headers:
+
+- **Arch / CachyOS:** `base-devel lld pkgconf wayland libxcb libxkbcommon libxkbcommon-x11 fontconfig freetype2 vulkan-headers dbus openssl`
+- **Debian / Ubuntu (22.04+):** `build-essential lld pkg-config libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libudev-dev libdbus-1-dev libssl-dev`
+- **Fedora:** `gcc lld pkgconf wayland-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel freetype-devel vulkan-loader-devel dbus-devel openssl-devel`
+
+Build locally with the root [`Makefile`](Makefile) or `./scripts/install.sh`:
+
+```bash
+make desktop-run       # Build release binary, install to ~/.local (with .desktop & icons), and launch
+make android-apk-debug # Build an unsigned debug Android APK (no keystore required)
+make android-apk       # Build signed Android release APK (requires keystore config)
+make android-run       # Build and install signed APK over ADB
+```
 
 ---
 
 ## Documentation & Testing
 
-Technical details live in [`docs/`](docs/):
+- [**Changelog**](CHANGELOG.md): release history and user-visible changes.
+- [**Architecture Overview**](docs/ARCHITECTURE.md): crate graph, storage model, Private Vault design, LAN sync, updater, and Desktop/Android layout.
+- [**Technical Specification**](docs/SPEC.md): vault & `.md` schema, encryption envelopes, QUIC/mDNS/SPAKE2 sync protocol, MCP contract, IPC, and desktop runtime details.
 
-- [**Changelog**](CHANGELOG.md) - release history and user-visible changes.
-- [**Architecture Overview**](docs/ARCHITECTURE.md) - crate structure, storage model, Private Vault design, LAN sync, Desktop GPUI & Android Compose layout.
-- [**Technical Specification**](docs/SPEC.md) - vault & `.md` schema, encryption envelope, QUIC/mDNS/SPAKE2 sync protocol, MCP tools & resources, IPC, and desktop runtime contracts.
-
-Run the full Rust + Android check, clippy, and test suite:
+Run the full Rust and Android check, clippy, and test suite:
 
 ```bash
 make ci

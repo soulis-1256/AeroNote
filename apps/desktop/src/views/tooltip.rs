@@ -533,22 +533,22 @@ mod tests {
 
     #[test]
     fn auto_side_places_left_rail_right_and_bottom_toolbar_above() {
-        let studio = size(px(1080.0), px(700.0));
+        let expanded = size(px(1080.0), px(700.0));
         let rail_btn = Bounds::new(point(px(14.0), px(120.0)), size(px(45.0), px(45.0)));
         assert_eq!(
-            resolve_side(TooltipSide::Auto, rail_btn, studio),
+            resolve_side(TooltipSide::Auto, rail_btn, expanded),
             TooltipSide::Right
         );
 
         let bottom_fmt = Bounds::new(point(px(500.0), px(652.0)), size(px(32.0), px(30.0)));
         assert_eq!(
-            resolve_side(TooltipSide::Auto, bottom_fmt, studio),
+            resolve_side(TooltipSide::Auto, bottom_fmt, expanded),
             TooltipSide::Top
         );
 
         let top_btn = Bounds::new(point(px(900.0), px(18.0)), size(px(34.0), px(34.0)));
         assert_eq!(
-            resolve_side(TooltipSide::Auto, top_btn, studio),
+            resolve_side(TooltipSide::Auto, top_btn, expanded),
             TooltipSide::Bottom
         );
     }

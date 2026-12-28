@@ -13,6 +13,8 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.aeronote.AeroNoteApplication
+import app.aeronote.BuildConfig
+import app.aeronote.ffi.checkAndroidUpdate
 import app.aeronote.data.AndroidPreferences
 import app.aeronote.data.BiometricVaultHelper
 import app.aeronote.ffi.FfiConflictRecord
@@ -141,6 +143,7 @@ data class AeroNoteUiState(
     val pairBusy: Boolean = false,
     val pairError: String? = null,
     val settings: FfiSettings? = null,
+    val appUpdate: AppUpdate = AppUpdate.Idle,
     val androidPrefs: AndroidPreferences = AndroidPreferences(),
     val biometricHardwareAvailable: Boolean = false,
     val batteryUnrestricted: Boolean = false,
@@ -210,10 +213,13 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     private var changePinVerifiedCurrent: String = ""
     private var changePinCandidateNew: String = ""
 
+    private var nextUpdateCheck = 0L
+
     init {
         viewModelScope.launch {
             app.preferencesStore.preferences.collect { prefs ->
                 _state.update { it.copy(androidPrefs = prefs) }
+                checkIfDue()
             }
         }
         viewModelScope.launch {
@@ -305,6 +311,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     fun onForegroundChanged(foreground: Boolean) {
         isForeground = foreground
         app.foreground = foreground
+        checkIfDue()
         val b = bridge ?: return
         if (foreground) {
             val available = BiometricVaultHelper.isBiometricAvailable(app)
@@ -2406,6 +2413,56 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { b.setDarkMode(dark) }
                 .onSuccess { updated -> _state.update { it.copy(settings = updated) } }
+        }
+    }
+
+    fun setAutomaticChecks(enabled: Boolean) {
+        viewModelScope.launch { app.preferencesStore.setCheckForUpdates(enabled) }
+    }
+
+    private fun checkIfDue() {
+        if (isForeground && _state.value.androidPrefs.checkForUpdates &&
+            SystemClock.elapsedRealtime() >= nextUpdateCheck && !_state.value.appUpdate.available
+        ) checkForUpdates()
+    }
+
+    fun checkForUpdates() {
+        val status = _state.value.appUpdate
+        if (status == AppUpdate.Checking || status == AppUpdate.Downloading) return
+        nextUpdateCheck = SystemClock.elapsedRealtime() + TimeUnit.DAYS.toMillis(1)
+        _state.update { it.copy(appUpdate = AppUpdate.Checking) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val release = checkAndroidUpdate(BuildConfig.VERSION_NAME)
+                    when {
+                        release == null -> AppUpdate.Current
+                        !canInstallUpdate() -> AppUpdate.Unsupported
+                        else -> AppUpdate.Available(release)
+                    }
+                } catch (_: FfiException) {
+                    AppUpdate.Failed("Couldn’t reach GitHub to check for updates.")
+                }
+            }
+            _state.update { it.copy(appUpdate = result) }
+            if (result.available && _state.value.route != ScreenRoute.Settings) {
+                showToast("Update available in Settings")
+            }
+        }
+    }
+
+    fun downloadAndroidUpdate() {
+        val status = _state.value.appUpdate as? AppUpdate.Available ?: return
+        _state.update { it.copy(appUpdate = AppUpdate.Downloading) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    AppUpdate.Ready(downloadUpdate(app, status.release))
+                } catch (_: Exception) {
+                    AppUpdate.Failed("Couldn’t download or verify the update.")
+                }
+            }
+            _state.update { it.copy(appUpdate = result) }
         }
     }
 

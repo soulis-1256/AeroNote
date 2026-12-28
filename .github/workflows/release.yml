@@ -99,6 +99,10 @@ jobs:
           set -euo pipefail
           strip target/release/aeronote || true
           VERSION="${TAG#v}"
+          [[ "$(target/release/aeronote --version)" == "aeronote $VERSION" ]] || {
+            echo "::error::Desktop version does not match $TAG"
+            exit 1
+          }
           export VERSION
           STAGE="aeronote-${TAG}-linux-x86_64"
           mkdir -p "dist/${STAGE}/bin" "dist/${STAGE}/contrib" "dist/${STAGE}/scripts"
@@ -265,7 +269,12 @@ jobs:
             "-Dkotlin.daemon.jvmargs=-Xmx2g" \
             -Dorg.gradle.vfs.watch=false)
           mkdir -p dist
-          cp apps/android/app/build/outputs/apk/release/app-release.apk "dist/aeronote-${TAG}-android.apk"
+          APK_DIR=apps/android/app/build/outputs/apk/release
+          [[ "v$(jq -er '.elements[0].versionName' "$APK_DIR/output-metadata.json")" == "$TAG" ]] || {
+            echo "::error::Android version does not match $TAG"
+            exit 1
+          }
+          cp "$APK_DIR/app-release.apk" "dist/aeronote-${TAG}-android.apk"
       - uses: actions/upload-artifact@v7
         with:
           name: dist-android

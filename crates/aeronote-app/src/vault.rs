@@ -325,7 +325,7 @@ impl PrivateVaultManager {
         if session.notes.remove(&id).is_none() {
             return Ok(false);
         }
-        storage.delete_private_ciphertext(id, hlc)?;
+        storage.delete_private_ciphertext(id, hlc, None)?;
         Ok(true)
     }
 

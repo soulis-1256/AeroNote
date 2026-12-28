@@ -39,17 +39,20 @@ impl NoteId {
         self.0.as_bytes()
     }
 
-    /// Deterministically maps a note to one of Orbit's 5 solid tile colors (`0..5`).
+    /// Deterministically maps a note to an 8-bit OKLCH hue slot (`0..=255`).
     ///
-    /// Using the random entropy tail of `UUIDv7` ensures uniform spread across
-    /// `--tile0..--tile4` while staying completely invariant across sorts,
-    /// renames, and LAN sync.
+    /// Hashing the random entropy tail of `UUIDv7` spreads notes evenly around the
+    /// full hue wheel while staying invariant across renames and LAN sync.
     #[must_use]
     pub fn orbit_tile_index(&self) -> u8 {
         let bytes = self.0.as_bytes();
-        let mix = u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let mut hash: u32 = 0x811c_9dc5;
+        for &byte in &bytes[6..] {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
         #[allow(clippy::cast_possible_truncation)]
-        let idx = (mix % 5) as u8;
+        let idx = ((hash ^ (hash >> 16)) & 0xff) as u8;
         idx
     }
 }
@@ -222,11 +225,11 @@ mod tests {
     }
 
     #[test]
-    fn note_id_round_trips_and_tile_in_range() {
+    fn note_id_round_trips_and_tile_index_is_deterministic() {
         let id = NoteId::new_v7();
         let parsed: NoteId = id.to_string().parse().expect("valid uuid");
         assert_eq!(id, parsed);
-        assert!(id.orbit_tile_index() < 5);
+        assert_eq!(id.orbit_tile_index(), parsed.orbit_tile_index());
     }
 
     #[test]
