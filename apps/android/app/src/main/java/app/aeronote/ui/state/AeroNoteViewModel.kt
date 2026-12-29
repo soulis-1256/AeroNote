@@ -196,6 +196,9 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     private var hasUnsavedLocalEdits: Boolean = false
     @Volatile
     private var dirtyNoteId: String? = null
+    // Suppresses redundant "moved/deleted externally" toasts for our own archive/delete calls.
+    @Volatile
+    private var locallyClosingNoteId: String? = null
 
     // Pure in-memory draft coordination so blank "New note" drafts never touch disk or flash in lists.
     private val notePersistMutex = Mutex()
@@ -378,17 +381,40 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                                 runCatching { bridge?.getNote(updatedId) }.getOrNull()
                             }
                             if (refreshed != null) {
-                                val contentChanged =
-                                    refreshed.title != active.title ||
-                                        !canonicalBodyEquals(refreshed.body, active.body)
-                                _state.update { cur ->
-                                    if (cur.activeNote?.id == updatedId && !hasUnsavedLocalEdits) {
-                                        cur.copy(
-                                            activeNote = refreshed,
-                                            editorRevision = if (contentChanged) cur.editorRevision + 1 else cur.editorRevision,
-                                        )
-                                    } else {
-                                        cur
+                                val movedTabs = refreshed.done != active.done
+                                if (movedTabs && _state.value.route == ScreenRoute.Editor &&
+                                    locallyClosingNoteId != updatedId
+                                ) {
+                                    hasUnsavedLocalEdits = false
+                                    dirtyNoteId = null
+                                    _state.update { cur ->
+                                        if (cur.activeNote?.id == updatedId) {
+                                            cur.copy(
+                                                activeNote = null,
+                                                inlineConflict = null,
+                                                dialog = null,
+                                                route = ScreenRoute.Notes,
+                                            )
+                                        } else {
+                                            cur
+                                        }
+                                    }
+                                    showToast(
+                                        if (refreshed.done) "Note moved to archive" else "Note moved to Active"
+                                    )
+                                } else if (!movedTabs) {
+                                    val contentChanged =
+                                        refreshed.title != active.title ||
+                                            !canonicalBodyEquals(refreshed.body, active.body)
+                                    _state.update { cur ->
+                                        if (cur.activeNote?.id == updatedId && !hasUnsavedLocalEdits) {
+                                            cur.copy(
+                                                activeNote = refreshed,
+                                                editorRevision = if (contentChanged) cur.editorRevision + 1 else cur.editorRevision,
+                                            )
+                                        } else {
+                                            cur
+                                        }
                                     }
                                 }
                             }
@@ -396,13 +422,20 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     }
                     is FfiEngineEvent.NoteDeleted -> {
                         if (_state.value.activeNote?.id == event.id) {
+                            val notifyRemote = _state.value.route == ScreenRoute.Editor &&
+                                locallyClosingNoteId != event.id
                             hasUnsavedLocalEdits = false
                             dirtyNoteId = null
                             _state.update { cur ->
                                 cur.copy(
                                     activeNote = null,
+                                    inlineConflict = null,
+                                    dialog = null,
                                     route = if (cur.route == ScreenRoute.Editor) ScreenRoute.Notes else cur.route,
                                 )
+                            }
+                            if (notifyRemote) {
+                                showToast("Note was deleted")
                             }
                         }
                     }
@@ -568,9 +601,11 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         when (route) {
             ScreenRoute.VaultGate -> openVault()
             ScreenRoute.Notes -> {
-                val hadActive = _state.value.activeNote != null
+                val active = _state.value.activeNote
+                val willReload = active != null &&
+                    (active.id != DRAFT_NOTE_ID || active.title.isNotBlank() || active.body.isNotBlank())
                 leaveActiveNote(targetRoute = ScreenRoute.Notes)
-                if (!hadActive) {
+                if (!willReload) {
                     viewModelScope.launch { reloadNotesAndTags() }
                 }
             }
@@ -785,11 +820,28 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
 
     suspend fun prepareForWidget() {
         flushPendingEdits()
-        _state.update { it.switchCollection(false) }
+        val leavingVault = _state.value.inVault
+        _state.update { cur ->
+            if (leavingVault) {
+                cur.switchCollection(false)
+            } else {
+                cur.copy(
+                    inVault = false,
+                    tab = NoteTab.Active,
+                    searchQuery = "",
+                    tagFilter = null,
+                    multiMode = false,
+                    bulkSelected = emptySet(),
+                    dialog = null,
+                )
+            }
+        }
+        reloadNotesAndTags()
     }
 
     fun openNote(noteId: String) {
         val b = bridge ?: return
+        if (locallyClosingNoteId == noteId) locallyClosingNoteId = null
         val prev = _state.value.activeNote
         val prevSession = activeDraftSession
         if (prev != null && prev.id != noteId && prev.title.isBlank() && prev.body.isBlank()) {
@@ -866,19 +918,25 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                 conflictOf = null,
                 hasConflict = false,
             )
-            _state.update {
-                it.copy(
+            _state.update { cur ->
+                val base = if (cur.inVault != private) cur.switchCollection(private) else cur
+                base.copy(
                     inVault = private,
                     tab = NoteTab.Active,
                     searchQuery = "",
                     tagFilter = null,
+                    multiMode = false,
+                    bulkSelected = emptySet(),
                     activeNote = draft,
-                    editorRevision = it.editorRevision + 1,
+                    editorRevision = cur.editorRevision + 1,
                     editorMode = EditorMode.Edit,
                     route = ScreenRoute.Editor,
                     dialog = null,
                 )
             }
+            // Keep the underlying collection synchronized with (private, Active, no filters)
+            // so backing out of an untouched blank draft never reveals an empty or stale list.
+            viewModelScope.launch { reloadNotesAndTags() }
             return
         }
 
@@ -1427,6 +1485,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
+        locallyClosingNoteId = note.id
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { b.toggleDone(note.id) }
                 .onSuccess { updated ->
@@ -1436,6 +1495,9 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     reloadNotesAndTags()
                     scheduleDebouncedAutoSync()
                     showToast(if (updated.done) "Note archived" else "Note unarchived")
+                }
+                .onFailure {
+                    if (locallyClosingNoteId == note.id) locallyClosingNoteId = null
                 }
         }
     }
@@ -1516,6 +1578,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val b = bridge ?: return
+        locallyClosingNoteId = noteId
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { b.deleteNote(noteId) }
                 .onSuccess {
@@ -1530,7 +1593,10 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     scheduleDebouncedAutoSync()
                     showToast("Note moved to trash")
                 }
-                .onFailure { showToast("Delete failed: ${it.friendlyMessage()}") }
+                .onFailure {
+                    if (locallyClosingNoteId == noteId) locallyClosingNoteId = null
+                    showToast("Delete failed: ${it.friendlyMessage()}")
+                }
         }
     }
 

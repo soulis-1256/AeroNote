@@ -2,6 +2,10 @@ package app.aeronote
 
 import android.os.Bundle
 import android.content.Intent
+import android.view.ActionMode
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
@@ -15,6 +19,7 @@ import app.aeronote.ui.state.AeroNoteViewModel
 
 class MainActivity : FragmentActivity() {
     private val viewModel: AeroNoteViewModel by viewModels()
+    private var activeFloatingActionModes by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -30,7 +35,22 @@ class MainActivity : FragmentActivity() {
             AeroNoteApp(
                 viewModel = viewModel,
                 activity = this,
+                selectionToolbarVisible = activeFloatingActionModes > 0,
             )
+        }
+    }
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        super.onActionModeStarted(mode)
+        if (mode?.type == ActionMode.TYPE_FLOATING) {
+            activeFloatingActionModes += 1
+        }
+    }
+
+    override fun onActionModeFinished(mode: ActionMode?) {
+        super.onActionModeFinished(mode)
+        if (mode?.type == ActionMode.TYPE_FLOATING) {
+            activeFloatingActionModes = (activeFloatingActionModes - 1).coerceAtLeast(0)
         }
     }
 
@@ -60,6 +80,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        activeFloatingActionModes = 0
         viewModel.onForegroundChanged(false)
     }
 }

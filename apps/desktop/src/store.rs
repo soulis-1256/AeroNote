@@ -60,6 +60,15 @@ pub enum EditorViewMode {
     ResolveConflict,
 }
 
+/// Reason the previously opened note left the active desktop view after a reload/sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveNoteDeparture {
+    Archived,
+    Unarchived,
+    Deleted,
+    ScopeChanged,
+}
+
 /// Active mode of the 4-digit PIN dialpad gate modal (reused for Unlock, Setup, and Change PIN).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VaultGateMode {
@@ -711,6 +720,10 @@ impl AppStore {
 
     /// Reloads notes, tags, vault status, peers, conflicts, and MCP audit log from `AeroNoteEngine`.
     pub fn reload_all_sync(&mut self) {
+        let _ = self.reload_all_tracking_departure();
+    }
+
+    fn reload_all_tracking_departure(&mut self) -> Option<ActiveNoteDeparture> {
         self.settings = self
             .engine
             .settings()
@@ -734,10 +747,11 @@ impl AppStore {
         self.conflicts = self.engine.list_conflicts().unwrap_or_default();
         self.mcp_private_allowed = self.engine.is_mcp_private_vault_access_allowed();
         self.mcp_audit = self.engine.recent_mcp_audit(40);
-        self.reload_notes_sync();
+        let departure = self.reload_notes_tracking_departure();
         if just_locked {
             self.select_first_visible_note_if_missing();
         }
+        departure
     }
 
     /// Reloads filtered notes and tag list for the current tab/search/tag filter
@@ -810,41 +824,128 @@ impl AppStore {
         }
     }
 
+    fn dismiss_active_note_dialogs(&mut self, departed_id: NoteId) {
+        let should_close = matches!(
+            &self.dialog,
+            Some(
+                ActiveDialog::AddTag
+                    | ActiveDialog::TextContextMenu { .. }
+                    | ActiveDialog::PreviewContextMenu { .. }
+                    | ActiveDialog::ImageContextMenu { .. }
+            )
+        ) || matches!(
+            &self.dialog,
+            Some(ActiveDialog::NoteMoreMenu(id) | ActiveDialog::ConfirmDelete(id))
+                if *id == departed_id
+        );
+        if should_close {
+            self.text_menu_focus = None;
+            self.dialog = None;
+            self.dialog_close_nonce = self.dialog_close_nonce.wrapping_add(1);
+        }
+    }
+
+    const fn is_viewing_active_note(&self) -> bool {
+        matches!(self.nav, NavDestination::Notes)
+            && self.selected_note_id.is_some()
+            && !self.active_is_draft
+            && (!self.window_is_compact || self.compact_editing)
+    }
+
+    fn notify_active_note_departure(
+        &mut self,
+        was_viewing: bool,
+        departure: Option<ActiveNoteDeparture>,
+        cx: &mut Context<Self>,
+    ) {
+        if was_viewing && let Some(dep) = departure {
+            let msg = match dep {
+                ActiveNoteDeparture::Archived => Some("Note moved to archive"),
+                ActiveNoteDeparture::Unarchived => Some("Note moved to Active"),
+                ActiveNoteDeparture::Deleted => Some("Note was deleted"),
+                ActiveNoteDeparture::ScopeChanged => None,
+            };
+            if let Some(msg) = msg {
+                self.show_toast(msg, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    fn reload_from_async(&mut self, reload_all: bool, cx: &mut Context<Self>) {
+        let was_viewing = self.is_viewing_active_note();
+        let dep = if reload_all {
+            self.reload_all_tracking_departure()
+        } else {
+            self.reload_notes_tracking_departure()
+        };
+        self.notify_active_note_departure(was_viewing, dep, cx);
+    }
+
     /// Reloads filtered notes, tags, and synchronizes `active_note` against external disk/sync/MCP
     /// updates without disturbing the active editor caret for POSIX trailing-newline normalization.
+    ///
+    /// If the open note was archived/unarchived out of the current tab, moved out of scope, or
+    /// deleted remotely, replaces it cleanly with the top note from the updated list (or exits
+    /// the compact editor back to the list).
     pub fn reload_notes_sync(&mut self) {
+        let _ = self.reload_notes_tracking_departure();
+    }
+
+    fn reload_notes_tracking_departure(&mut self) -> Option<ActiveNoteDeparture> {
         self.refresh_note_list_only();
+        let mut departure = None;
 
         if !self.active_is_draft
             && let Some(sel_id) = self.selected_note_id
         {
+            let expected_done = self.tab == NoteTab::Archive;
+            let expected_private = self.in_vault && self.vault_unlocked;
             if let Ok(fresh) = self.engine.get_note(sel_id) {
-                let text_changed = self.active_note.as_ref().is_none_or(|a| {
-                    a.frontmatter.title != fresh.frontmatter.title
-                        || !body_matches_disk(&a.body, &fresh.body)
-                });
-                let meta_changed = self
-                    .active_note
-                    .as_ref()
-                    .is_none_or(|a| a.frontmatter != fresh.frontmatter);
-                if text_changed {
-                    self.active_note = Some(fresh);
-                    self.note_revision += 1;
-                } else if meta_changed {
-                    if let Some(ref mut cur) = self.active_note {
-                        cur.frontmatter = fresh.frontmatter;
-                        cur.filename = fresh.filename;
-                        cur.content_hash = fresh.content_hash;
+                if fresh.is_private() != expected_private {
+                    departure = Some(ActiveNoteDeparture::ScopeChanged);
+                } else if fresh.frontmatter.done != expected_done {
+                    departure = Some(if fresh.frontmatter.done {
+                        ActiveNoteDeparture::Archived
                     } else {
+                        ActiveNoteDeparture::Unarchived
+                    });
+                } else {
+                    let text_changed = self.active_note.as_ref().is_none_or(|a| {
+                        a.frontmatter.title != fresh.frontmatter.title
+                            || !body_matches_disk(&a.body, &fresh.body)
+                    });
+                    let meta_changed = self
+                        .active_note
+                        .as_ref()
+                        .is_none_or(|a| a.frontmatter != fresh.frontmatter);
+                    if text_changed {
                         self.active_note = Some(fresh);
+                        self.note_revision += 1;
+                    } else if meta_changed {
+                        if let Some(ref mut cur) = self.active_note {
+                            cur.frontmatter = fresh.frontmatter;
+                            cur.filename = fresh.filename;
+                            cur.content_hash = fresh.content_hash;
+                        } else {
+                            self.active_note = Some(fresh);
+                        }
                     }
                 }
             } else {
-                self.active_note = None;
+                departure = Some(ActiveNoteDeparture::Deleted);
+            }
+
+            if departure.is_some() {
+                self.dismiss_active_note_dialogs(sel_id);
                 self.selected_note_id = None;
-                self.note_revision += 1;
+                self.active_note = None;
+                self.compact_editing = false;
+                self.select_first_visible_note_if_missing();
             }
         }
+        departure
     }
 
     // -------------------------------------------------------------------------
@@ -3200,8 +3301,7 @@ impl AppStore {
                             .get_note(id)
                             .is_ok_and(|fresh| fresh.content_hash == active.content_hash)
                     }) {
-                        self.reload_notes_sync();
-                        cx.notify();
+                        self.reload_from_async(false, cx);
                     }
                 }
                 EngineEvent::SyncStatusChanged { status } => {
@@ -3216,10 +3316,7 @@ impl AppStore {
                     self.reload_all_sync();
                     cx.notify();
                 }
-                _ => {
-                    self.reload_all_sync();
-                    cx.notify();
-                }
+                _ => self.reload_from_async(true, cx),
             },
             AsyncUiEvent::UpdateFinished(status) => {
                 self.update = status;
@@ -3240,8 +3337,7 @@ impl AppStore {
                 }
                 self.peers = self.engine.all_lan_peers().unwrap_or_default();
                 self.conflicts = self.engine.list_conflicts().unwrap_or_default();
-                self.reload_notes_sync();
-                cx.notify();
+                self.reload_from_async(false, cx);
             }
             AsyncUiEvent::LanSyncStartResult { ok, error } => {
                 self.sync_running = ok;

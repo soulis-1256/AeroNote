@@ -2076,4 +2076,120 @@ mod tests {
 
         engine.shutdown();
     }
+
+    #[gpui::test]
+    fn remote_archive_and_delete_reconcile_open_note_on_desktop(cx: &mut TestAppContext) {
+        use aeronote_domain::EngineEvent;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        let first = engine
+            .create_note(CreateNoteRequest {
+                title: "First Note".to_owned(),
+                content: "alpha".to_owned(),
+                tags: vec![],
+                pinned: false,
+                done: false,
+                private: false,
+            })
+            .expect("create first");
+        let second = engine
+            .create_note(CreateNoteRequest {
+                title: "Second Note".to_owned(),
+                content: "beta".to_owned(),
+                tags: vec![],
+                pinned: false,
+                done: false,
+                private: false,
+            })
+            .expect("create second");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+
+        // 1. Expanded Active tab viewing `first` with an open AddTag dialog:
+        //    phone sync archives `first` -> switches cleanly to top remaining note (`second`),
+        //    closes the stale dialog, and shows an explanatory toast.
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.select_note(first.id(), false, cx);
+            s.open_dialog(crate::store::ActiveDialog::AddTag, cx);
+        });
+        engine.toggle_done(first.id()).expect("remote archive");
+        store.update(cx, |s, cx| {
+            s.handle_async_event(
+                AsyncUiEvent::EngineEventReceived(EngineEvent::NoteUpdated { id: first.id() }),
+                cx,
+            );
+        });
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.tab, crate::store::NoteTab::Active);
+            assert_eq!(s.selected_note_id, Some(second.id()));
+            assert_eq!(
+                s.active_note.as_ref().map(aeronote_domain::Note::id),
+                Some(second.id())
+            );
+            assert!(s.dialog.is_none());
+            assert_eq!(
+                s.toast.as_ref().map(|t| t.message.as_str()),
+                Some("Note moved to archive")
+            );
+        });
+
+        // 2. Compact editor viewing `second`: remote delete exits compact editor, clears active
+        //    note cleanly since Active is now empty, and shows a toast.
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(true);
+            s.select_note(second.id(), true, cx);
+            s.toast = None;
+        });
+        engine.delete_note(second.id()).expect("remote delete");
+        store.update(cx, |s, cx| {
+            s.handle_async_event(
+                AsyncUiEvent::EngineEventReceived(EngineEvent::NoteDeleted { id: second.id() }),
+                cx,
+            );
+        });
+        store.read_with(cx, |s, _| {
+            assert!(!s.compact_editing);
+            assert!(s.selected_note_id.is_none());
+            assert!(s.active_note.is_none());
+            assert_eq!(s.notes.len(), 0);
+            assert_eq!(
+                s.toast.as_ref().map(|t| t.message.as_str()),
+                Some("Note was deleted")
+            );
+        });
+
+        // 3. Expanded Archive tab viewing `first`: remote unarchive moves it back to Active,
+        //    clears Archive's active pane (no archived notes left), and shows a toast.
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.set_tab(crate::store::NoteTab::Archive, cx);
+            s.toast = None;
+            assert_eq!(s.selected_note_id, Some(first.id()));
+        });
+        engine.toggle_done(first.id()).expect("remote unarchive");
+        store.update(cx, |s, cx| {
+            s.handle_async_event(
+                AsyncUiEvent::EngineEventReceived(EngineEvent::NoteUpdated { id: first.id() }),
+                cx,
+            );
+        });
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.tab, crate::store::NoteTab::Archive);
+            assert!(s.selected_note_id.is_none());
+            assert!(s.active_note.is_none());
+            assert_eq!(
+                s.toast.as_ref().map(|t| t.message.as_str()),
+                Some("Note moved to Active")
+            );
+        });
+
+        engine.shutdown();
+    }
 }

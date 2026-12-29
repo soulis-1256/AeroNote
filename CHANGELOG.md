@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
+Bug-fix release addressing Android widget blank-draft list resets, Android text selection scrolling, and open-note reconciliation after remote archive or delete sync.
+
+### Fixed
+- **Android blank new-note list reset:** Opening a blank new note from the home-screen widget (or while switching tabs, filters, or Private Vault scope) and backing out without typing no longer leaves the Notes list temporarily empty until switching tabs.
+- **Android text selection scrolling:** Migrated the Android note editor to `TextFieldState` with continuous edge auto-scrolling while dragging selection handles, and moved Preview mode's `SelectionContainer` outside the scroll viewport with lookahead margins so dragging selection handles through long notes scrolls smoothly instead of stopping after one line.
+- **Open note reconciliation after sync:** When the currently viewed note is archived, unarchived, or deleted on another device and synced, Desktop Expanded switches to the top note of the updated list (or empty state), Desktop Compact and Android exit the editor back to the list, stale note dialogs close, and a brief toast explains the change.
+
 ## [0.4.0] - 2026-12-28
 
 Baseline public release of **AeroNote**, a fast, local-first Markdown notes app for Linux, Windows, and Android with plain `.md` files, direct LAN sync, an encrypted Private Vault, a built-in MCP server, and verified in-app updates.
@@ -22,5 +31,6 @@ Baseline public release of **AeroNote**, a fast, local-first Markdown notes app 
 - **Built-in MCP server:** connect AI assistants via `aeronote mcp --stdio` or loopback HTTP (`127.0.0.1:3737/mcp`), read-only by default with an AI-edited indicator and Private Vault locked off unless explicitly unlocked and granted.
 - **In-app updates:** check GitHub for new stable releases from **Settings → Updates** on Desktop and Android (with optional automatic checks). User-installed Linux builds, Windows ZIP installs, and signed Android builds download, verify (size + SHA-256 over HTTPS), and install updates directly; Linux system packages link straight to GitHub Releases.
 
-[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/soulis-1256/AeroNote/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/soulis-1256/AeroNote/releases/tag/v0.4.0

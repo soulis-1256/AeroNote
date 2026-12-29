@@ -348,6 +348,7 @@ fun MarkdownPreview(
     loadAttachmentBytes: suspend (String) -> ByteArray? = { null },
     vaultUnlocked: Boolean = false,
     readOnly: Boolean = false,
+    wrapInSelectionContainer: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(body) { parseMarkdownBlocks(body) }
@@ -390,7 +391,7 @@ fun MarkdownPreview(
         return
     }
 
-    SelectionContainer(modifier = modifier.fillMaxWidth()) {
+    val previewColumn: @Composable () -> Unit = {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -786,6 +787,16 @@ fun MarkdownPreview(
                     }
                 }
             }
+        }
+    }
+
+    if (wrapInSelectionContainer) {
+        SelectionContainer(modifier = modifier.fillMaxWidth()) {
+            previewColumn()
+        }
+    } else {
+        Box(modifier = modifier.fillMaxWidth()) {
+            previewColumn()
         }
     }
 }

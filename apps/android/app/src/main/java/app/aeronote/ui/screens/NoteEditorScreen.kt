@@ -7,12 +7,22 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -99,11 +109,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,10 +136,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aeronote.ffi.FfiInlineConflictSegment
 import app.aeronote.ffi.FfiNote
+import app.aeronote.ui.LocalSelectionToolbarVisible
 import app.aeronote.ui.components.MarkdownFormatAction
 import app.aeronote.ui.components.MarkdownPreview
+import app.aeronote.ui.components.SelectionDragTracker
 import app.aeronote.ui.components.TEXT_STYLE_FORMAT_ACTIONS
 import app.aeronote.ui.components.applyMarkdownFormat
+import app.aeronote.ui.components.calculateLookaheadScrollDistance
+import app.aeronote.ui.components.computeAutoScrolledSelection
+import app.aeronote.ui.components.computeEdgeAutoScrollVelocity
 import app.aeronote.ui.components.detectActiveFormats
 import app.aeronote.ui.components.handleListContinuationOnEnter
 import app.aeronote.ui.components.rememberOrbitHaptics
@@ -171,32 +193,218 @@ fun NoteEditorScreen(
         label = "editorTopStripBg",
     )
 
-    // Local TextFieldValue buffers synced strictly on editorRevision bumps so in-place draft
-    // materialization (draft ID -> real UUID) never disrupts cursor position or IME composition.
+    // Local title & TextFieldState body buffers synced strictly on editorRevision bumps so in-place
+    // draft materialization (draft ID -> real UUID) never disrupts cursor position or IME composition.
+    // Using BasicTextField(TextFieldState) also lets Compose track window scroll offsets during
+    // selection-handle drags without snapping back.
     var titleText by remember(state.editorRevision) { mutableStateOf(note.title) }
-    var bodyField by remember(state.editorRevision) {
-        mutableStateOf(
-            TextFieldValue(
-                text = note.body,
-                selection = TextRange.Zero,
-            )
+    val bodyState = remember(state.editorRevision) {
+        TextFieldState(
+            initialText = note.body,
+            initialSelection = TextRange.Zero,
         )
     }
 
+    val latestTitle by rememberUpdatedState(titleText)
+    val latestOnEdit by rememberUpdatedState(onEdit)
+    LaunchedEffect(bodyState) {
+        snapshotFlow { bodyState.text.toString() }
+            .drop(1)
+            .collect { nextBody ->
+                latestOnEdit(latestTitle, nextBody)
+            }
+    }
+
+    val listContinuation = remember {
+        InputTransformation {
+            if (changes.changeCount == 1) {
+                val inserted = changes.getRange(0)
+                if (inserted.length == 1 && asCharSequence()[inserted.start] == '\n') {
+                    val prev = TextFieldValue(
+                        text = originalText.toString(),
+                        selection = originalSelection,
+                    )
+                    val next = TextFieldValue(
+                        text = asCharSequence().toString(),
+                        selection = selection,
+                    )
+                    val resolved = handleListContinuationOnEnter(prev, next)
+                    if (resolved.text != next.text || resolved.selection != next.selection) {
+                        replace(0, length, resolved.text)
+                        selection = resolved.selection
+                    }
+                }
+            }
+        }
+    }
+
+    val density = LocalDensity.current
+    val toolbarVisible = LocalSelectionToolbarVisible.current
+    val latestToolbarVisible by rememberUpdatedState(toolbarVisible)
     val caret = remember { BringIntoViewRequester() }
     val scroll = rememberScrollState()
     var focused by remember { mutableStateOf(false) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(scroll.viewportSize, focused, bodyField.selection, layout) {
-        val result = layout ?: return@LaunchedEffect
-        if (focused && scroll.viewportSize > 0 && result.layoutInput.text.text == bodyField.text) {
-            val rect = result.getCursorRect(bodyField.selection.end)
-            caret.bringIntoView(rect.inflate(rect.height * 0.45f))
+    var viewportTopInWindow by remember { mutableFloatStateOf(0f) }
+    var viewportBottomInWindow by remember { mutableFloatStateOf(0f) }
+    var bodyTopInWindow by remember { mutableFloatStateOf(0f) }
+    var autoScrolling by remember { mutableStateOf(false) }
+
+    val dragTracker = remember(bodyState) {
+        SelectionDragTracker().apply { reset(bodyState.text.length, bodyState.selection) }
+    }
+    var dragActive by remember(bodyState) { mutableStateOf(false) }
+    var draggingEnd by remember(bodyState) { mutableStateOf(true) }
+
+    LaunchedEffect(toolbarVisible, bodyState) {
+        dragTracker.onToolbarVisibleChanged(toolbarVisible)
+        dragActive = dragTracker.dragging
+    }
+
+    LaunchedEffect(bodyState) {
+        snapshotFlow { bodyState.text.length to bodyState.selection }
+            .collect { (len, sel) ->
+                dragTracker.onStateChanged(len, sel, latestToolbarVisible)
+                dragActive = dragTracker.dragging
+                draggingEnd = dragTracker.draggingEnd
+            }
+    }
+
+    val edgeMarginPx = with(density) { 48.dp.toPx() }
+    val hotZonePx = with(density) { 56.dp.toPx() }
+    val minAutoScrollPx = with(density) { 150.dp.toPx() }
+    val maxAutoScrollPx = with(density) { 540.dp.toPx() }
+
+    // Continuous edge auto-scroll while the user holds a dragged selection handle near the top
+    // or bottom edge of the editor viewport.
+    LaunchedEffect(state.editorMode, bodyState, scroll) {
+        if (state.editorMode != EditorMode.Edit) {
+            autoScrolling = false
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            if (!dragActive || latestToolbarVisible || bodyState.selection.collapsed) return@snapshotFlow 0
+            val result = layout ?: return@snapshotFlow 0
+            val textLen = bodyState.text.length
+            if (result.layoutInput.text.length != textLen) return@snapshotFlow 0
+            val vpTop = viewportTopInWindow
+            val vpBottom = viewportBottomInWindow
+            if (vpBottom <= vpTop) return@snapshotFlow 0
+            val activeOffset = (if (draggingEnd) bodyState.selection.end else bodyState.selection.start)
+                .coerceIn(0, textLen)
+            val rect = result.getCursorRect(activeOffset)
+            val velocity = computeEdgeAutoScrollVelocity(
+                handleTop = bodyTopInWindow + rect.top,
+                handleBottom = bodyTopInWindow + rect.bottom,
+                viewportTop = vpTop,
+                viewportBottom = vpBottom,
+                hotZone = hotZonePx,
+                minSpeed = minAutoScrollPx,
+                maxSpeed = maxAutoScrollPx,
+            )
+            when {
+                velocity > 0f && scroll.canScrollForward -> 1
+                velocity < 0f && scroll.canScrollBackward -> -1
+                else -> 0
+            }
+        }.distinctUntilChanged().collectLatest { initialDirection ->
+            if (initialDirection == 0) {
+                autoScrolling = false
+                return@collectLatest
+            }
+            autoScrolling = true
+            try {
+                var lastNanos = 0L
+                var pinnedWindowY: Float? = null
+                var pinnedLocalX: Float? = null
+                while (true) {
+                    val frameNanos = withFrameNanos { it }
+                    if (lastNanos == 0L) {
+                        lastNanos = frameNanos
+                        continue
+                    }
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    lastNanos = frameNanos
+
+                    if (!dragActive || latestToolbarVisible || bodyState.selection.collapsed) break
+                    val result = layout ?: break
+                    val textLen = bodyState.text.length
+                    if (result.layoutInput.text.length != textLen) continue
+                    val vpTop = viewportTopInWindow
+                    val vpBottom = viewportBottomInWindow
+                    val bTop = bodyTopInWindow
+                    val sel = bodyState.selection
+                    val activeOffset = (if (draggingEnd) sel.end else sel.start).coerceIn(0, textLen)
+                    val rect = result.getCursorRect(activeOffset)
+                    val velocity = computeEdgeAutoScrollVelocity(
+                        handleTop = bTop + rect.top,
+                        handleBottom = bTop + rect.bottom,
+                        viewportTop = vpTop,
+                        viewportBottom = vpBottom,
+                        hotZone = hotZonePx,
+                        minSpeed = minAutoScrollPx,
+                        maxSpeed = maxAutoScrollPx,
+                        hysteresis = rect.height,
+                        activeDirection = initialDirection,
+                    )
+                    val canMove = (velocity > 0f && scroll.canScrollForward) ||
+                        (velocity < 0f && scroll.canScrollBackward)
+                    if (!canMove) break
+
+                    val zone = minOf(hotZonePx, ((vpBottom - vpTop) * 0.25f).coerceAtLeast(1f))
+                    val candidateY = if (velocity > 0f) {
+                        (bTop + rect.center.y).coerceIn(vpBottom - zone, vpBottom - 2f)
+                    } else {
+                        (bTop + rect.center.y).coerceIn(vpTop + 2f, vpTop + zone)
+                    }
+                    pinnedWindowY = when (val prevY = pinnedWindowY) {
+                        null -> candidateY
+                        else -> if (velocity > 0f) maxOf(prevY, candidateY) else minOf(prevY, candidateY)
+                    }
+                    val targetX = pinnedLocalX ?: rect.left.also { pinnedLocalX = it }
+
+                    val consumed = scroll.scrollBy(velocity * dt)
+                    if (consumed == 0f) break
+
+                    val nextBodyTop = bTop - consumed
+                    val targetLocalY = (pinnedWindowY - nextBodyTop)
+                        .coerceIn(0f, result.size.height.toFloat())
+                    val nextOffset = result.getOffsetForPosition(
+                        Offset(targetX, targetLocalY)
+                    ).coerceIn(0, textLen)
+                    val anchor = if (draggingEnd) sel.start else sel.end
+                    val updated = computeAutoScrolledSelection(
+                        anchor = anchor,
+                        nextOffset = nextOffset,
+                        draggingEnd = draggingEnd,
+                        scrollingDown = velocity > 0f,
+                        textLength = textLen,
+                    )
+                    if (updated != null && updated != sel) {
+                        dragTracker.onAutoScrollApplied(updated)
+                        bodyState.edit { selection = updated }
+                    }
+                }
+            } finally {
+                autoScrolling = false
+            }
         }
     }
 
-    val activeFormats = remember(bodyField) {
-        detectActiveFormats(bodyField.text, bodyField.selection)
+    LaunchedEffect(scroll.viewportSize, focused, bodyState.selection, layout, autoScrolling) {
+        if (autoScrolling) return@LaunchedEffect
+        val result = layout ?: return@LaunchedEffect
+        val textLen = bodyState.text.length
+        if (focused && scroll.viewportSize > 0 && result.layoutInput.text.length == textLen) {
+            val activeOffset = (if (draggingEnd) bodyState.selection.end else bodyState.selection.start)
+                .coerceIn(0, textLen)
+            caret.bringIntoView(result.getCursorRect(activeOffset))
+        }
+    }
+
+    val bodyText = bodyState.text.toString()
+    val activeFormats = remember(bodyText, bodyState.selection) {
+        detectActiveFormats(bodyText, bodyState.selection)
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -206,16 +414,17 @@ fun NoteEditorScreen(
             scope.launch {
                 val attached = onImportImage(uri) ?: return@launch
                 val (alt, relPath) = attached
-                val text = bodyField.text
-                val start = bodyField.selection.min.coerceIn(0, text.length)
-                val end = bodyField.selection.max.coerceIn(0, text.length)
+                val text = bodyState.text.toString()
+                val start = bodyState.selection.min.coerceIn(0, text.length)
+                val end = bodyState.selection.max.coerceIn(0, text.length)
                 val prefix = if (start > 0 && text[start - 1] != '\n') "\n" else ""
                 val safeAlt = alt.replace("[", " ").replace("]", " ").replace("\n", " ").trim()
                 val snippet = "$prefix![$safeAlt]($relPath)\n"
-                val nextText = text.substring(0, start) + snippet + text.substring(end)
                 val caretPos = start + snippet.length
-                bodyField = TextFieldValue(text = nextText, selection = TextRange(caretPos))
-                onEdit(titleText, nextText)
+                bodyState.edit {
+                    replace(start, end, snippet)
+                    selection = TextRange(caretPos)
+                }
             }
         }
     }
@@ -369,29 +578,43 @@ fun NoteEditorScreen(
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.65f))
             }
 
-            // The body fills the complete document. Let Compose reveal the caret, never
-            // align the whole field to the top when focus or keyboard insets change.
-            val defaultScroll = LocalBringIntoViewSpec.current
-            val caretScroll = remember(defaultScroll) {
+            // The body fills the complete document. Reveal the active caret / selection handle
+            // with a lookahead margin, never aligning the whole field to the top on focus/IME
+            // changes and never competing with continuous edge auto-scroll.
+            val caretScroll = remember(edgeMarginPx) {
                 object : BringIntoViewSpec {
                     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-                        if (size >= containerSize) return 0f
-                        return defaultScroll.calculateScrollDistance(offset, size, containerSize)
+                        if (autoScrolling) return 0f
+                        return calculateLookaheadScrollDistance(
+                            offset = offset,
+                            size = size,
+                            containerSize = containerSize,
+                            edgeMargin = edgeMarginPx,
+                        )
                     }
                 }
             }
-            CompositionLocalProvider(LocalBringIntoViewSpec provides caretScroll) {
+            val scrollableDocument: @Composable (Modifier) -> Unit = { scrollModifier ->
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                    modifier = scrollModifier
+                        .onGloballyPositioned { coords ->
+                            val bounds = coords.boundsInWindow()
+                            viewportTopInWindow = bounds.top
+                            viewportBottomInWindow = bounds.bottom
+                        }
                         .verticalScroll(scroll)
                         .padding(horizontal = 22.dp)
                         .padding(top = 14.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // Title (Space Grotesk 28sp bold)
-                    if (state.editorMode != EditorMode.Edit) {
+                    if (state.editorMode == EditorMode.Preview) {
+                        Text(
+                            text = titleText.trim().ifEmpty { "Untitled" },
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = colors.onSurface,
+                        )
+                    } else if (state.editorMode == EditorMode.ResolveConflict) {
                         SelectionContainer {
                             Text(
                                 text = titleText.trim().ifEmpty { "Untitled" },
@@ -409,11 +632,11 @@ fun NoteEditorScreen(
                                 )
                             }
                             BasicTextField(
-                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                 value = titleText,
                                 onValueChange = { next ->
                                     titleText = next
-                                    onEdit(next, bodyField.text)
+                                    onEdit(next, bodyState.text.toString())
                                 },
                                 textStyle = MaterialTheme.typography.headlineLarge.copy(color = colors.onSurface),
                                 cursorBrush = SolidColor(colors.primary),
@@ -422,82 +645,86 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    // Clean reading stat caption
-                    Text(
-                        text = "${note.wordCount} ${if (note.wordCount == 1u) "word" else "words"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                    )
+                    DisableSelection {
+                        // Clean reading stat caption
+                        Text(
+                            text = "${note.wordCount} ${if (note.wordCount == 1u) "word" else "words"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                        )
 
-                    // Expressive Orbit Tag pills + Add Tag pill (exact 32dp height & centered alignment)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        note.tags.forEach { tag ->
-                            EditorTagChip(
-                                tag = tag,
-                                dotColor = orbit.tagDotColor(tag),
-                                onRemove = { onRemoveTag(tag) },
-                            )
-                        }
-
-                        // Non-`onClick` Surface + inner `.clickable` avoids M3 48dp invisible padding offset!
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.surfaceContainer,
-                            contentColor = colors.primary,
-                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        // Expressive Orbit Tag pills + Add Tag pill (exact 32dp height & centered alignment)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onAddTagClick)
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(
-                                    text = "Add tag",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                            note.tags.forEach { tag ->
+                                EditorTagChip(
+                                    tag = tag,
+                                    dotColor = orbit.tagDotColor(tag),
+                                    onRemove = { onRemoveTag(tag) },
                                 )
+                            }
+
+                            // Non-`onClick` Surface + inner `.clickable` avoids M3 48dp invisible padding offset!
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfaceContainer,
+                                contentColor = colors.primary,
+                                border = BorderStroke(1.dp, colors.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onAddTagClick)
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = "Add tag",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(2.dp))
 
-                    Crossfade(state.editorMode, animationSpec = tween(165), label = "editorBody") { mode ->
-                        if (mode == EditorMode.ResolveConflict && state.inlineConflict != null) {
-                            InlineConflictPreview(
-                                inline = state.inlineConflict,
-                                onToggleVariant = { gIdx, vIdx ->
-                                    haptics.tick()
-                                    onToggleConflictVariant(gIdx, vIdx)
-                                },
-                                onCopyCode = onCopyCode,
-                                loadAttachmentBytes = onLoadAttachmentBytes,
-                                vaultUnlocked = state.vaultStatus.unlocked,
-                            )
-                        } else if (mode != EditorMode.Edit) {
-                            MarkdownPreview(
-                                body = bodyField.text,
-                                onToggleChecklist = onToggleChecklist,
-                                onCopyCode = onCopyCode,
-                                loadAttachmentBytes = onLoadAttachmentBytes,
-                                vaultUnlocked = state.vaultStatus.unlocked,
-                            )
-                        } else {
+                    if (state.editorMode == EditorMode.Preview) {
+                        MarkdownPreview(
+                            body = bodyText,
+                            onToggleChecklist = onToggleChecklist,
+                            onCopyCode = onCopyCode,
+                            loadAttachmentBytes = onLoadAttachmentBytes,
+                            vaultUnlocked = state.vaultStatus.unlocked,
+                            wrapInSelectionContainer = false,
+                        )
+                    } else {
+                        Crossfade(state.editorMode, animationSpec = tween(165), label = "editorBody") { mode ->
+                            if (mode == EditorMode.ResolveConflict && state.inlineConflict != null) {
+                                InlineConflictPreview(
+                                    inline = state.inlineConflict,
+                                    onToggleVariant = { gIdx, vIdx ->
+                                        haptics.tick()
+                                        onToggleConflictVariant(gIdx, vIdx)
+                                    },
+                                    onCopyCode = onCopyCode,
+                                    loadAttachmentBytes = onLoadAttachmentBytes,
+                                    vaultUnlocked = state.vaultStatus.unlocked,
+                                )
+                            } else {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 200.dp),
                                 ) {
-                                    if (bodyField.text.isEmpty()) {
+                                    if (bodyState.text.isEmpty()) {
                                         Text(
                                             text = if (note.isPrivate) "Write something private…" else "What’s on your mind?",
                                             fontFamily = app.aeronote.ui.theme.InterFamily,
@@ -507,14 +734,11 @@ fun NoteEditorScreen(
                                         )
                                     }
                                     BasicTextField(
+                                        state = bodyState,
                                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                        onTextLayout = { layout = it },
-                                        value = bodyField,
-                                        onValueChange = { next ->
-                                            val resolved = handleListContinuationOnEnter(bodyField, next)
-                                            bodyField = resolved
-                                            onEdit(titleText, resolved.text)
-                                        },
+                                        inputTransformation = listContinuation,
+                                        lineLimits = TextFieldLineLimits.MultiLine(),
+                                        onTextLayout = { getResult -> layout = getResult() },
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                                             fontFamily = app.aeronote.ui.theme.InterFamily,
                                             fontSize = 16.sp,
@@ -524,6 +748,9 @@ fun NoteEditorScreen(
                                         cursorBrush = SolidColor(colors.primary),
                                         modifier = Modifier
                                             .bringIntoViewRequester(caret)
+                                            .onGloballyPositioned { coords ->
+                                                bodyTopInWindow = coords.positionInWindow().y
+                                            }
                                             .onFocusChanged { focused = it.isFocused }
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 200.dp),
@@ -532,7 +759,26 @@ fun NoteEditorScreen(
                             }
                         }
                     }
-
+                }
+            }
+            CompositionLocalProvider(LocalBringIntoViewSpec provides caretScroll) {
+                if (state.editorMode == EditorMode.Preview) {
+                    // SelectionContainer MUST sit outside verticalScroll so SelectionManager's
+                    // drag coordinates remain viewport-fixed as content scrolls underneath.
+                    SelectionContainer(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        scrollableDocument(Modifier.fillMaxSize())
+                    }
+                } else {
+                    scrollableDocument(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                }
             }
         // 3. Bottom-Docked Expressive Formatting Bar OR Resolve Conflict Save / Cancel bar
         AnimatedVisibility(
@@ -555,9 +801,15 @@ fun NoteEditorScreen(
                     ExpressiveEditorFormatBar(
                         activeFormats = activeFormats,
                         onFormat = { action ->
-                            val formatted = applyMarkdownFormat(bodyField, action)
-                            bodyField = formatted
-                            onEdit(titleText, formatted.text)
+                            val current = TextFieldValue(
+                                text = bodyState.text.toString(),
+                                selection = bodyState.selection,
+                            )
+                            val formatted = applyMarkdownFormat(current, action)
+                            bodyState.edit {
+                                replace(0, length, formatted.text)
+                                selection = formatted.selection
+                            }
                         },
                         onAttachImage = {
                             photoPicker.launch(

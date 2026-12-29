@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -62,10 +63,13 @@ import app.aeronote.ui.state.ScreenRoute
 import app.aeronote.ui.state.NoteTab
 import app.aeronote.ui.theme.AeroNoteTheme
 
+val LocalSelectionToolbarVisible = compositionLocalOf { false }
+
 @Composable
 fun AeroNoteApp(
     viewModel: AeroNoteViewModel,
     activity: FragmentActivity,
+    selectionToolbarVisible: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -119,7 +123,10 @@ fun AeroNoteApp(
             viewModel.onBackPressed()
         }
 
-        CompositionLocalProvider(LocalMorphOverlayController provides morphOverlay) {
+        CompositionLocalProvider(
+            LocalMorphOverlayController provides morphOverlay,
+            LocalSelectionToolbarVisible provides selectionToolbarVisible,
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
