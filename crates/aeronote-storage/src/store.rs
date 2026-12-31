@@ -483,8 +483,9 @@ impl VaultStorage {
             .as_deref()
             .is_some_and(|f| f.starts_with("archive/"));
         let mut needs_writeback = parsed.needs_id_writeback;
-        if in_archive && !parsed.frontmatter.done {
+        if in_archive && (!parsed.frontmatter.done || parsed.frontmatter.pinned) {
             parsed.frontmatter.done = true;
+            parsed.frontmatter.pinned = false;
             needs_writeback = true;
         } else if !in_archive && parsed.frontmatter.done && prev_in_archive {
             parsed.frontmatter.done = false;

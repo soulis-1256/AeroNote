@@ -774,7 +774,8 @@ impl CompactView {
             })
             .child(left_slot)
             .when(show_vault_pill, |el| {
-                // Pure 1-click Private Notes unlock/lock pill: expands smoothly into `[ 🔓 4:59 ]` when unlocked!
+                // Pure 1-click Private Notes unlock/lock pill: closed padlock when locked,
+                // expands into `[ 🔓 4:59 ]` while unlocked.
                 let lock_w = 34.0 + 44.0 * lock_t;
                 let lock_bg = if vault_unlocked {
                     theme.vault_accent
@@ -798,7 +799,7 @@ impl CompactView {
                 } else {
                     "Unlock private notes"
                 });
-                let lock_icon = if state.in_vault { "lock" } else { "unlock" };
+                let lock_icon = if vault_unlocked { "unlock" } else { "lock" };
                 el.child(
                     div()
                         .id("compact-nav-vault")
@@ -1078,8 +1079,15 @@ impl CompactView {
             .pb(px(76.0));
 
         if !notes.is_empty() {
-            let pinned: Vec<NoteSummary> = notes.iter().filter(|n| n.pinned).cloned().collect();
-            let others: Vec<NoteSummary> = notes.iter().filter(|n| !n.pinned).cloned().collect();
+            let (pinned, others): (Vec<NoteSummary>, Vec<NoteSummary>) = if tab == NoteTab::Archive
+            {
+                (Vec::new(), notes.clone())
+            } else {
+                (
+                    notes.iter().filter(|n| n.pinned).cloned().collect(),
+                    notes.iter().filter(|n| !n.pinned).cloned().collect(),
+                )
+            };
 
             if !pinned.is_empty() {
                 list_content = list_content.child(group_header("pin", "Pinned", theme));

@@ -399,8 +399,12 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                                             cur
                                         }
                                     }
+                                    val title = refreshed.title.ifBlank { active.title }
                                     showToast(
-                                        if (refreshed.done) "Note moved to archive" else "Note moved to Active"
+                                        formatNoteToast(
+                                            title,
+                                            if (refreshed.done) "moved to Archive" else "moved to Active",
+                                        )
                                     )
                                 } else if (!movedTabs) {
                                     val contentChanged =
@@ -421,7 +425,8 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                     is FfiEngineEvent.NoteDeleted -> {
-                        if (_state.value.activeNote?.id == event.id) {
+                        val active = _state.value.activeNote
+                        if (active?.id == event.id) {
                             val notifyRemote = _state.value.route == ScreenRoute.Editor &&
                                 locallyClosingNoteId != event.id
                             hasUnsavedLocalEdits = false
@@ -435,7 +440,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                                 )
                             }
                             if (notifyRemote) {
-                                showToast("Note was deleted")
+                                showToast(formatNoteToast(active.title, "was deleted"))
                             }
                         }
                     }
@@ -1428,6 +1433,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     fun togglePinActive() {
         val b = bridge ?: return
         val note = _state.value.activeNote ?: return
+        if (note.done) return
         if (note.id == DRAFT_NOTE_ID) {
             val nextPinned = !note.pinned
             _state.update { st ->
@@ -1435,7 +1441,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     st.copy(activeNote = st.activeNote.copy(pinned = nextPinned))
                 } else st
             }
-            showToast(if (nextPinned) "Note pinned" else "Note unpinned")
+            showToast(formatNoteToast(note.title, if (nextPinned) "pinned" else "unpinned"))
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1444,7 +1450,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     _state.update { it.copy(activeNote = updated) }
                     reloadNotesAndTags()
                     scheduleDebouncedAutoSync()
-                    showToast(if (updated.pinned) "Note pinned" else "Note unpinned")
+                    showToast(formatNoteToast(updated.title, if (updated.pinned) "pinned" else "unpinned"))
                 }
         }
     }
@@ -1479,7 +1485,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     }.onSuccess { updated ->
                         reloadNotesAndTags()
                         scheduleDebouncedAutoSync()
-                        showToast(if (updated.done) "Note archived" else "Note unarchived")
+                        showToast(formatNoteToast(updated.title, if (updated.done) "archived" else "unarchived"))
                     }
                 }
             }
@@ -1494,7 +1500,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     }
                     reloadNotesAndTags()
                     scheduleDebouncedAutoSync()
-                    showToast(if (updated.done) "Note archived" else "Note unarchived")
+                    showToast(formatNoteToast(updated.title, if (updated.done) "archived" else "unarchived"))
                 }
                 .onFailure {
                     if (locallyClosingNoteId == note.id) locallyClosingNoteId = null
@@ -1578,6 +1584,8 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val b = bridge ?: return
+        val noteTitle = _state.value.activeNote?.takeIf { it.id == noteId }?.title
+            ?: _state.value.notes.find { it.id == noteId }?.title
         locallyClosingNoteId = noteId
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { b.deleteNote(noteId) }
@@ -1591,7 +1599,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     }
                     reloadNotesAndTags()
                     scheduleDebouncedAutoSync()
-                    showToast("Note moved to trash")
+                    showToast(formatNoteToast(noteTitle, "moved to trash"))
                 }
                 .onFailure {
                     if (locallyClosingNoteId == noteId) locallyClosingNoteId = null
@@ -1689,16 +1697,27 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     fun bulkTogglePin() {
         val b = bridge ?: return
         val st = _state.value
+        if (st.tab == NoteTab.Archive) return
         val selectedIds = st.bulkSelected
         if (selectedIds.isEmpty()) return
         val allPinned = st.notes.filter { it.id in selectedIds }.all { it.pinned }
         val targetPinned = !allPinned
+        val singleTitle = if (selectedIds.size == 1) {
+            st.notes.find { it.id == selectedIds.first() }?.title
+        } else null
         viewModelScope.launch(Dispatchers.IO) {
             selectedIds.forEach { id -> runCatching { b.setPin(id, targetPinned) } }
             _state.update { it.copy(multiMode = false, bulkSelected = emptySet()) }
             reloadNotesAndTags()
             scheduleDebouncedAutoSync()
-            showToast(if (targetPinned) "Pinned ${selectedIds.size} note(s)" else "Unpinned ${selectedIds.size} note(s)")
+            val msg = if (selectedIds.size == 1) {
+                formatNoteToast(singleTitle, if (targetPinned) "pinned" else "unpinned")
+            } else if (targetPinned) {
+                "Pinned ${selectedIds.size} notes"
+            } else {
+                "Unpinned ${selectedIds.size} notes"
+            }
+            showToast(msg)
         }
     }
 
@@ -1708,27 +1727,44 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         val selectedIds = st.bulkSelected
         if (selectedIds.isEmpty()) return
         val targetDone = st.tab == NoteTab.Active
+        val singleTitle = if (selectedIds.size == 1) {
+            st.notes.find { it.id == selectedIds.first() }?.title
+        } else null
         viewModelScope.launch(Dispatchers.IO) {
             selectedIds.forEach { id -> runCatching { b.setDone(id, targetDone) } }
             _state.update { it.copy(multiMode = false, bulkSelected = emptySet()) }
             reloadNotesAndTags()
             scheduleDebouncedAutoSync()
-            val action = if (targetDone) "Archived" else "Unarchived"
-            val noun = if (selectedIds.size == 1) "note" else "notes"
-            showToast("$action ${selectedIds.size} $noun")
+            val msg = if (selectedIds.size == 1) {
+                formatNoteToast(singleTitle, if (targetDone) "archived" else "unarchived")
+            } else if (targetDone) {
+                "Archived ${selectedIds.size} notes"
+            } else {
+                "Unarchived ${selectedIds.size} notes"
+            }
+            showToast(msg)
         }
     }
 
     fun bulkDeleteConfirmed() {
         val b = bridge ?: return
-        val selectedIds = _state.value.bulkSelected
+        val st = _state.value
+        val selectedIds = st.bulkSelected
         if (selectedIds.isEmpty()) return
+        val singleTitle = if (selectedIds.size == 1) {
+            st.notes.find { it.id == selectedIds.first() }?.title
+        } else null
         viewModelScope.launch(Dispatchers.IO) {
             selectedIds.forEach { id -> runCatching { b.deleteNote(id) } }
             _state.update { it.copy(multiMode = false, bulkSelected = emptySet(), dialog = null) }
             reloadNotesAndTags()
             scheduleDebouncedAutoSync()
-            showToast("Moved ${selectedIds.size} note(s) to trash")
+            val msg = if (selectedIds.size == 1) {
+                formatNoteToast(singleTitle, "moved to trash")
+            } else {
+                "Moved ${selectedIds.size} notes to trash"
+            }
+            showToast(msg)
         }
     }
 
@@ -2467,7 +2503,13 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     fun setRetention(value: UInt) = changePreferences { it.setTrashDays(value) }
     fun setAttachmentCleanupDays(value: UInt) = changePreferences { it.setAttachmentCleanupDays(value) }
     fun refreshTrash() = changePreferences { }
-    fun restoreTrash(key: String) = changePreferences { it.restoreTrash(key) }
+    fun restoreTrash(key: String) {
+        val title = _state.value.trash.find { it.key == key }?.title
+        changePreferences {
+            it.restoreTrash(key)
+            showToast(formatNoteToast(title, "restored"))
+        }
+    }
     fun purgeTrash(keys: List<String>) = changePreferences { b -> keys.forEach { b.purgeTrash(it) } }
 
     // -------------------------------------------------------------------------
@@ -2682,6 +2724,23 @@ fun formatRelativeTime(epochMs: Long): String {
 fun formatCountdown(totalSecs: Long): String {
     val s = totalSecs.coerceAtLeast(0L)
     return "%d:%02d".format(s / 60, s % 60)
+}
+
+fun formatNoteToast(
+    title: String?,
+    action: String,
+    maxTitleChars: Int = 32,
+): String {
+    val cleaned = title.orEmpty().trim().replace(Regex("\\s+"), " ")
+    if (cleaned.isEmpty()) return "Note $action"
+    val cpCount = cleaned.codePointCount(0, cleaned.length)
+    val display = if (cpCount > maxTitleChars) {
+        val endIdx = cleaned.offsetByCodePoints(0, (maxTitleChars - 1).coerceAtLeast(1))
+        cleaned.substring(0, endIdx).trimEnd() + "…"
+    } else {
+        cleaned
+    }
+    return "\"$display\" $action"
 }
 
 private fun canonicalBodyEquals(a: String, b: String): Boolean {

@@ -61,12 +61,32 @@ pub enum EditorViewMode {
 }
 
 /// Reason the previously opened note left the active desktop view after a reload/sync.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveNoteDeparture {
-    Archived,
-    Unarchived,
-    Deleted,
+    Archived { title: String },
+    Unarchived { title: String },
+    Deleted { title: String },
     ScopeChanged,
+}
+
+/// Formats a single-note action or sync toast with the note title truncated cleanly inside quotes
+/// so the trailing action verb (`archived`, `moved to trash`, `moved to Archive`, etc.) is never clipped.
+#[must_use]
+pub fn format_note_toast(title: &str, action: &str, max_title_chars: usize) -> String {
+    let cleaned = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return format!("Note {action}");
+    }
+    let display = if cleaned.chars().count() > max_title_chars {
+        let prefix: String = cleaned
+            .chars()
+            .take(max_title_chars.saturating_sub(1))
+            .collect();
+        format!("{}…", prefix.trim_end())
+    } else {
+        cleaned
+    };
+    format!("\"{display}\" {action}")
 }
 
 /// Active mode of the 4-digit PIN dialpad gate modal (reused for Unlock, Setup, and Change PIN).
@@ -319,6 +339,7 @@ pub struct AppStore {
     pub inline_conflict: Option<InlineConflictState>,
     pub window_is_compact: bool,
     pub toast: Option<ToastNotice>,
+    copied_code_block: Option<(NoteId, usize, Instant)>,
     pub file_dialog_open: bool,
     file_dialog_closed_at: Option<Instant>,
     /// In-memory decoded image cache keyed by normalized vault-relative attachment path.
@@ -431,6 +452,7 @@ impl AppStore {
             inline_conflict: None,
             window_is_compact: initial_compact,
             toast: None,
+            copied_code_block: None,
             file_dialog_open: false,
             file_dialog_closed_at: None,
             image_cache: Mutex::new(HashMap::new()),
@@ -657,6 +679,13 @@ impl AppStore {
             self.toast = None;
             changed = true;
         }
+        if self
+            .copied_code_block
+            .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_millis(1600))
+        {
+            self.copied_code_block = None;
+            changed = true;
+        }
 
         let unlocked = self.engine.is_vault_unlocked();
         if unlocked != self.vault_unlocked {
@@ -772,7 +801,11 @@ impl AppStore {
             tag: self.tag_filter.clone(),
             query: None,
             limit: None,
-            sort: NoteSort::PinnedThenUpdatedDesc,
+            sort: if self.tab == NoteTab::Archive {
+                NoteSort::UpdatedDesc
+            } else {
+                NoteSort::PinnedThenUpdatedDesc
+            },
         };
         self.notes = if q.is_empty() {
             self.engine.list_notes(&filter).unwrap_or_default()
@@ -852,6 +885,26 @@ impl AppStore {
             && (!self.window_is_compact || self.compact_editing)
     }
 
+    /// Formats a single-note toast using the current window width's title truncation budget.
+    #[must_use]
+    pub fn note_toast(&self, title: &str, action: &str) -> String {
+        let max_chars = if self.window_is_compact { 30 } else { 42 };
+        format_note_toast(title, action, max_chars)
+    }
+
+    fn note_title_for(&self, id: NoteId) -> String {
+        if let Some(active) = self.active_note.as_ref().filter(|n| n.id() == id) {
+            return active.frontmatter.title.clone();
+        }
+        if let Some(summary) = self.notes.iter().find(|n| n.id == id) {
+            return summary.title.clone();
+        }
+        self.engine
+            .get_note(id)
+            .ok()
+            .map_or_default(|n| n.frontmatter.title)
+    }
+
     fn notify_active_note_departure(
         &mut self,
         was_viewing: bool,
@@ -860,9 +913,15 @@ impl AppStore {
     ) {
         if was_viewing && let Some(dep) = departure {
             let msg = match dep {
-                ActiveNoteDeparture::Archived => Some("Note moved to archive"),
-                ActiveNoteDeparture::Unarchived => Some("Note moved to Active"),
-                ActiveNoteDeparture::Deleted => Some("Note was deleted"),
+                ActiveNoteDeparture::Archived { title } => {
+                    Some(self.note_toast(&title, "moved to Archive"))
+                }
+                ActiveNoteDeparture::Unarchived { title } => {
+                    Some(self.note_toast(&title, "moved to Active"))
+                }
+                ActiveNoteDeparture::Deleted { title } => {
+                    Some(self.note_toast(&title, "was deleted"))
+                }
                 ActiveNoteDeparture::ScopeChanged => None,
             };
             if let Some(msg) = msg {
@@ -902,14 +961,23 @@ impl AppStore {
         {
             let expected_done = self.tab == NoteTab::Archive;
             let expected_private = self.in_vault && self.vault_unlocked;
+            let prev_title = self
+                .active_note
+                .as_ref()
+                .map_or_default(|n| n.frontmatter.title.clone());
             if let Ok(fresh) = self.engine.get_note(sel_id) {
                 if fresh.is_private() != expected_private {
                     departure = Some(ActiveNoteDeparture::ScopeChanged);
                 } else if fresh.frontmatter.done != expected_done {
-                    departure = Some(if fresh.frontmatter.done {
-                        ActiveNoteDeparture::Archived
+                    let title = if fresh.frontmatter.title.trim().is_empty() {
+                        prev_title
                     } else {
-                        ActiveNoteDeparture::Unarchived
+                        fresh.frontmatter.title.clone()
+                    };
+                    departure = Some(if fresh.frontmatter.done {
+                        ActiveNoteDeparture::Archived { title }
+                    } else {
+                        ActiveNoteDeparture::Unarchived { title }
                     });
                 } else {
                     let text_changed = self.active_note.as_ref().is_none_or(|a| {
@@ -934,7 +1002,7 @@ impl AppStore {
                     }
                 }
             } else {
-                departure = Some(ActiveNoteDeparture::Deleted);
+                departure = Some(ActiveNoteDeparture::Deleted { title: prev_title });
             }
 
             if departure.is_some() {
@@ -1695,36 +1763,29 @@ impl AppStore {
     }
 
     pub fn toggle_pin(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        if self.tab == NoteTab::Archive {
+            return;
+        }
         if self.active_is_draft && self.selected_note_id == Some(id) {
             if let Some(ref mut draft) = self.active_note {
                 draft.frontmatter.pinned = !draft.frontmatter.pinned;
                 let pinned = draft.frontmatter.pinned;
-                self.show_toast(
-                    if pinned {
-                        "Pinned note"
-                    } else {
-                        "Unpinned note"
-                    },
-                    cx,
-                );
+                let title = draft.frontmatter.title.clone();
+                let msg = self.note_toast(&title, if pinned { "pinned" } else { "unpinned" });
+                self.show_toast(msg, cx);
             }
             return;
         }
         match self.engine.toggle_pin(id) {
             Ok(updated) => {
                 let pinned = updated.frontmatter.pinned;
+                let title = updated.frontmatter.title.clone();
                 if self.selected_note_id == Some(id) {
                     self.active_note = Some(updated);
                 }
                 self.reload_notes_sync();
-                self.show_toast(
-                    if pinned {
-                        "Pinned note"
-                    } else {
-                        "Unpinned note"
-                    },
-                    cx,
-                );
+                let msg = self.note_toast(&title, if pinned { "pinned" } else { "unpinned" });
+                self.show_toast(msg, cx);
             }
             Err(err) => self.show_toast(format!("Pin failed: {err}"), cx),
         }
@@ -1741,6 +1802,7 @@ impl AppStore {
         match self.engine.toggle_done(id) {
             Ok(updated) => {
                 let done = updated.frontmatter.done;
+                let title = updated.frontmatter.title.clone();
                 let moved_out_of_tab = (self.tab == NoteTab::Active && done)
                     || (self.tab == NoteTab::Archive && !done);
                 if self.selected_note_id == Some(id) {
@@ -1757,14 +1819,8 @@ impl AppStore {
                 if moved_out_of_tab {
                     self.select_first_visible_note_if_missing();
                 }
-                self.show_toast(
-                    if done {
-                        "Note archived"
-                    } else {
-                        "Note unarchived"
-                    },
-                    cx,
-                );
+                let msg = self.note_toast(&title, if done { "archived" } else { "unarchived" });
+                self.show_toast(msg, cx);
             }
             Err(err) => self.show_toast(format!("Couldn’t update archive: {err}"), cx),
         }
@@ -1778,6 +1834,7 @@ impl AppStore {
             cx.notify();
             return;
         }
+        let title = self.note_title_for(id);
         match self.engine.delete_note(id) {
             Ok(()) => {
                 self.dialog = None;
@@ -1790,7 +1847,8 @@ impl AppStore {
                 }
                 self.reload_notes_sync();
                 self.select_first_visible_note_if_missing();
-                self.show_toast("Moved note to trash", cx);
+                let msg = self.note_toast(&title, "moved to trash");
+                self.show_toast(msg, cx);
             }
             Err(err) => self.show_toast(format!("Delete failed: {err}"), cx),
         }
@@ -2037,13 +2095,16 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         if shift {
-            let ordered: Vec<NoteId> = self
-                .notes
-                .iter()
-                .filter(|n| n.pinned)
-                .chain(self.notes.iter().filter(|n| !n.pinned))
-                .map(|n| n.id)
-                .collect();
+            let ordered: Vec<NoteId> = if self.tab == NoteTab::Archive {
+                self.notes.iter().map(|n| n.id).collect()
+            } else {
+                self.notes
+                    .iter()
+                    .filter(|n| n.pinned)
+                    .chain(self.notes.iter().filter(|n| !n.pinned))
+                    .map(|n| n.id)
+                    .collect()
+            };
             let anchor = self.bulk_anchor.or(self.selected_note_id).unwrap_or(id);
             self.multi_mode = true;
             if !ctrl {
@@ -2112,6 +2173,9 @@ impl AppStore {
     }
 
     pub fn bulk_toggle_pin(&mut self, cx: &mut Context<Self>) {
+        if self.tab == NoteTab::Archive {
+            return;
+        }
         let ids: Vec<NoteId> = self.bulk_selected.iter().copied().collect();
         if ids.is_empty() {
             self.show_toast("Select at least one note", cx);
@@ -2125,6 +2189,7 @@ impl AppStore {
         });
         let target_pinned = !all_pinned;
         let count = ids.len();
+        let single_title = (count == 1).then(|| self.note_title_for(ids[0]));
         for id in ids {
             let currently_pinned = self
                 .notes
@@ -2138,14 +2203,14 @@ impl AppStore {
         self.multi_mode = false;
         self.bulk_selected.clear();
         self.reload_notes_sync();
-        self.show_toast(
-            if target_pinned {
-                format!("Pinned {count} note(s)")
-            } else {
-                format!("Unpinned {count} note(s)")
-            },
-            cx,
-        );
+        let msg = if let Some(title) = single_title {
+            self.note_toast(&title, if target_pinned { "pinned" } else { "unpinned" })
+        } else if target_pinned {
+            format!("Pinned {count} notes")
+        } else {
+            format!("Unpinned {count} notes")
+        };
+        self.show_toast(msg, cx);
     }
 
     pub fn bulk_toggle_done(&mut self, cx: &mut Context<Self>) {
@@ -2156,6 +2221,7 @@ impl AppStore {
         }
         let target_done = self.tab != NoteTab::Archive;
         let count = ids.len();
+        let single_title = (count == 1).then(|| self.note_title_for(ids[0]));
         for id in &ids {
             let currently_done = self
                 .notes
@@ -2176,13 +2242,21 @@ impl AppStore {
         self.bulk_selected.clear();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
-        let action = if target_done {
-            "Archived"
+        let msg = if let Some(title) = single_title {
+            self.note_toast(
+                &title,
+                if target_done {
+                    "archived"
+                } else {
+                    "unarchived"
+                },
+            )
+        } else if target_done {
+            format!("Archived {count} notes")
         } else {
-            "Unarchived"
+            format!("Unarchived {count} notes")
         };
-        let noun = if count == 1 { "note" } else { "notes" };
-        self.show_toast(format!("{action} {count} {noun}"), cx);
+        self.show_toast(msg, cx);
     }
 
     /// Exports all selected public notes via the native OS Save / Folder picker.
@@ -2320,6 +2394,7 @@ impl AppStore {
             return;
         }
         let count = ids.len();
+        let single_title = (count == 1).then(|| self.note_title_for(ids[0]));
         for id in ids {
             if self.selected_note_id == Some(id) {
                 self.selected_note_id = None;
@@ -2334,7 +2409,12 @@ impl AppStore {
         self.bulk_selected.clear();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
-        self.show_toast(format!("Moved {count} note(s) to trash"), cx);
+        let msg = if let Some(title) = single_title {
+            self.note_toast(&title, "moved to trash")
+        } else {
+            format!("Moved {count} notes to trash")
+        };
+        self.show_toast(msg, cx);
     }
 
     // -------------------------------------------------------------------------
@@ -3283,6 +3363,26 @@ impl AppStore {
     pub fn copy_text(&mut self, text: impl Into<String>, label: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         self.show_toast(format!("Copied {label}"), cx);
+    }
+
+    /// Copies a preview code block and activates brief inline `"Copied"` pill feedback.
+    pub fn copy_code_block(
+        &mut self,
+        note_id: NoteId,
+        block_idx: usize,
+        code: String,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code));
+        self.copied_code_block = Some((note_id, block_idx, Instant::now()));
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn is_code_block_copied(&self, note_id: NoteId, block_idx: usize) -> bool {
+        self.copied_code_block.is_some_and(|(id, idx, at)| {
+            id == note_id && idx == block_idx && at.elapsed() < Duration::from_millis(1600)
+        })
     }
 
     /// Handles a background `AsyncUiEvent` on the GPUI foreground thread.

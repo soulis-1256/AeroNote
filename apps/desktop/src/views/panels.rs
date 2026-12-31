@@ -2340,19 +2340,21 @@ pub fn render_active_dialog(
                     ))
                     .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(theme.line))
                 })
-                .child(dropdown_item(
-                    "more-toggle-pin",
-                    if is_pinned { "Unpin note" } else { "Pin note" },
-                    "pin",
-                    theme.ink,
-                    false,
-                    theme,
-                    move |_, _, cx| {
-                        store_pin.update(cx, |s, cx| {
-                            s.toggle_pin(note_id, cx);
-                        });
-                    },
-                ))
+                .when(!is_done, |el| {
+                    el.child(dropdown_item(
+                        "more-toggle-pin",
+                        if is_pinned { "Unpin note" } else { "Pin note" },
+                        "pin",
+                        theme.ink,
+                        false,
+                        theme,
+                        move |_, _, cx| {
+                            store_pin.update(cx, |s, cx| {
+                                s.toggle_pin(note_id, cx);
+                            });
+                        },
+                    ))
+                })
                 .child(dropdown_item(
                     "more-toggle-done",
                     if is_done { "Unarchive" } else { "Archive" },
@@ -2458,8 +2460,9 @@ pub fn render_active_dialog(
                     },
                 )]);
             }
-            groups.push(vec![
-                expressive_menu_item(
+            let mut primary_group = Vec::new();
+            if !is_done {
+                primary_group.push(expressive_menu_item(
                     "card-ctx-toggle-pin",
                     if is_pinned { "Unpin note" } else { "Pin note" },
                     "pin",
@@ -2481,24 +2484,25 @@ pub fn render_active_dialog(
                             s.toggle_pin(note_id, cx);
                         });
                     },
-                ),
-                expressive_menu_item(
-                    "card-ctx-toggle-done",
-                    if is_done { "Unarchive" } else { "Archive" },
-                    if is_done { "restore" } else { "archive" },
-                    None,
-                    theme.ink,
-                    theme.select,
-                    true,
-                    theme,
-                    move |_, _, cx| {
-                        store_done.update(cx, |s, cx| {
-                            s.close_dialog(cx);
-                            s.toggle_done(note_id, cx);
-                        });
-                    },
-                ),
-            ]);
+                ));
+            }
+            primary_group.push(expressive_menu_item(
+                "card-ctx-toggle-done",
+                if is_done { "Unarchive" } else { "Archive" },
+                if is_done { "restore" } else { "archive" },
+                None,
+                theme.ink,
+                theme.select,
+                true,
+                theme,
+                move |_, _, cx| {
+                    store_done.update(cx, |s, cx| {
+                        s.close_dialog(cx);
+                        s.toggle_done(note_id, cx);
+                    });
+                },
+            ));
+            groups.push(primary_group);
             let mut transfer_group = vec![expressive_menu_item(
                 "card-ctx-copy",
                 "Copy note",
@@ -3793,6 +3797,7 @@ pub fn render_active_dialog(
                 let key = item.key.clone();
                 let purge_key = key.clone();
                 keys.push(key.clone());
+                let raw_title = item.title.clone();
                 let title = if item.title.is_empty() {
                     "Untitled"
                 } else {
@@ -3839,7 +3844,8 @@ pub fn render_active_dialog(
                                     Ok(_) => {
                                         s.reload_all_sync();
                                         s.open_dialog(ActiveDialog::Trash, cx);
-                                        s.show_toast("Note restored", cx);
+                                        let msg = s.note_toast(&raw_title, "restored");
+                                        s.show_toast(msg, cx);
                                     }
                                     Err(e) => s.show_toast(e.to_string(), cx),
                                 });

@@ -67,7 +67,6 @@ fun detectActiveFormats(text: String, selection: TextRange): Set<MarkdownFormatA
     val relEnd = (end - lineStart).coerceIn(relStart, line.length)
     if (isWrappedInPair(line, relStart, relEnd, "**")) active.add(MarkdownFormatAction.Bold)
     if (isWrappedInPair(line, relStart, relEnd, "~~")) active.add(MarkdownFormatAction.Strike)
-    if (isWrappedInSingleChar(line, relStart, relEnd, '`')) active.add(MarkdownFormatAction.CodeBlock)
     if (isWrappedInSingleAsterisk(line, relStart, relEnd)) active.add(MarkdownFormatAction.Italic)
     return active
 }
@@ -99,13 +98,6 @@ private fun countSubstring(text: String, from: Int, to: Int, needle: String): In
         }
     }
     return count
-}
-
-private fun isWrappedInSingleChar(line: String, start: Int, end: Int, ch: Char): Boolean {
-    if (start >= 1 && end < line.length && line[start - 1] == ch && line[end] == ch) return true
-    val before = line.substring(0, start).count { it == ch }
-    val after = line.substring(end).count { it == ch }
-    return before % 2 == 1 && after > 0
 }
 
 private fun isWrappedInSingleAsterisk(line: String, start: Int, end: Int): Boolean {
@@ -371,27 +363,80 @@ private fun toggleInlineWrap(
     return TextFieldValue(text = updated, selection = TextRange(start + mLen, end + mLen))
 }
 
+private data class EnclosingCodeFence(
+    val openStart: Int,
+    val bodyStart: Int,
+    val bodyEnd: Int,
+    val closeEnd: Int,
+)
+
+private fun findEnclosingCodeFence(text: String, start: Int, end: Int): EnclosingCodeFence? {
+    var pos = 0
+    var openStart = -1
+    var bodyStart = -1
+    while (pos <= text.length) {
+        val nl = text.indexOf('\n', pos).let { if (it < 0) text.length else it }
+        val trimmed = text.substring(pos, nl).trimStart(' ', '\t')
+        if (trimmed.startsWith("```")) {
+            if (openStart >= 0) {
+                val closeEnd = nl
+                val bodyEnd = if (pos > bodyStart && text[pos - 1] == '\n') pos - 1 else maxOf(pos, bodyStart)
+                if (start >= openStart && end <= closeEnd) {
+                    return EnclosingCodeFence(openStart, bodyStart, bodyEnd, closeEnd)
+                }
+                openStart = -1
+                bodyStart = -1
+            } else {
+                openStart = pos
+                bodyStart = if (nl < text.length) nl + 1 else nl
+            }
+        }
+        if (nl >= text.length) break
+        pos = nl + 1
+    }
+    return null
+}
+
 private fun toggleCodeFormat(text: String, start: Int, end: Int): TextFieldValue {
-    if (start == end) {
-        val prefix = if (start > 0 && text[start - 1] != '\n') "\n" else ""
-        val snippet = "$prefix```\n\n```\n"
-        val updated = text.substring(0, start) + snippet + text.substring(end)
-        val cursorPos = start + prefix.length + 4
-        return TextFieldValue(text = updated, selection = TextRange(cursorPos))
+    val fence = findEnclosingCodeFence(text, start, end)
+    if (fence != null) {
+        val inner = if (fence.bodyEnd > fence.bodyStart) text.substring(fence.bodyStart, fence.bodyEnd) else ""
+        if (inner.isEmpty()) {
+            val updated = text.substring(0, fence.openStart) + text.substring(fence.closeEnd)
+            return TextFieldValue(text = updated, selection = TextRange(fence.openStart))
+        }
+        val updated = text.substring(0, fence.openStart) + inner + text.substring(fence.closeEnd)
+        val mappedStart = (start - fence.bodyStart).coerceIn(0, inner.length) + fence.openStart
+        val mappedEnd = (end - fence.bodyStart).coerceIn(0, inner.length) + fence.openStart
+        return TextFieldValue(
+            text = updated,
+            selection = TextRange(mappedStart, maxOf(mappedStart, mappedEnd)),
+        )
     }
 
-    val selected = text.substring(start, end)
-    return if (selected.contains('\n')) {
-        if (selected.startsWith("```\n") && selected.endsWith("\n```")) {
-            val inner = selected.removePrefix("```\n").removeSuffix("\n```")
-            val updated = text.substring(0, start) + inner + text.substring(end)
-            TextFieldValue(text = updated, selection = TextRange(start, start + inner.length))
-        } else {
-            val wrapped = "```\n$selected\n```"
-            val updated = text.substring(0, start) + wrapped + text.substring(end)
-            TextFieldValue(text = updated, selection = TextRange(start + 4, start + 4 + selected.length))
-        }
-    } else {
-        toggleInlineWrap(text, start, end, "`")
+    if (start < end) {
+        val selected = text.substring(start, end)
+        val needLeadingNl = start > 0 && text[start - 1] != '\n'
+        val needTrailingNl = end < text.length && text[end] != '\n'
+        val prefix = if (needLeadingNl) "\n```\n" else "```\n"
+        val suffix = if (needTrailingNl) "\n```\n" else "\n```"
+        val updated = text.substring(0, start) + prefix + selected + suffix + text.substring(end)
+        val newStart = start + prefix.length
+        return TextFieldValue(text = updated, selection = TextRange(newStart, newStart + selected.length))
     }
+
+    val lineStart = text.lastIndexOf('\n', (start - 1).coerceAtLeast(0))
+        .let { if (it < 0 || start == 0) 0 else it + 1 }
+    val lineEnd = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+    if (text.substring(lineStart, lineEnd).isBlank()) {
+        val updated = text.substring(0, lineStart) + "```\n\n```" + text.substring(lineEnd)
+        return TextFieldValue(text = updated, selection = TextRange(lineStart + 4))
+    }
+
+    val needLeadingNl = start > 0 && text[start - 1] != '\n'
+    val needTrailingNl = start < text.length && text[start] != '\n'
+    val prefix = if (needLeadingNl) "\n```\n" else "```\n"
+    val suffix = if (needTrailingNl) "\n```\n" else "\n```"
+    val updated = text.substring(0, start) + prefix + suffix + text.substring(start)
+    return TextFieldValue(text = updated, selection = TextRange(start + prefix.length))
 }

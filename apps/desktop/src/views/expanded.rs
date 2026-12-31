@@ -705,7 +705,7 @@ impl ExpandedView {
         }
 
         // Pure 1-click Private Notes unlock / lock control in the bottom utility cluster.
-        // Smoothly expands vertically into `[ 🔓 \n 4:59 ]` while unlocked!
+        // State-based padlock: closed (`lock`) while locked, open (`unlock`) + countdown while unlocked.
         let store_vault = self.store.clone();
         let lock_h = 45.0 + 21.0 * lock_t;
         let lock_w = 45.0 + 5.0 * lock_t;
@@ -729,7 +729,7 @@ impl ExpandedView {
         } else {
             "Unlock private notes"
         };
-        let lock_icon = if in_vault { "lock" } else { "unlock" };
+        let lock_icon = if vault_unlocked { "unlock" } else { "lock" };
         let vault_btn = div()
             .id("rail-vault-toggle")
             .w(px(lock_w))
@@ -745,7 +745,7 @@ impl ExpandedView {
             .cursor_pointer()
             .hover(move |s| s.bg(lock_hover).rounded(px(15.0)))
             .active(|s| s.rounded(px(11.0)))
-            .when(self.store.read(cx).dialog.is_none(), |el| {
+            .when(no_dialog, |el| {
                 el.orbit_tooltip_side(TooltipSide::Right, lock_tip)
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -899,45 +899,52 @@ impl ExpandedView {
         let scroll_prev = self.shelf_scroll.clone();
         let scroll_next = self.shelf_scroll.clone();
 
-        // Size the search bar fluidly into the open center space between tabs and shelf
-        // actions so long contextual placeholders never clip and wide desktop headers feel balanced.
-        let header_gap = if narrow { 6.0 } else { 10.0 };
-        let header_inner_w = (window_w - 74.0 - shelf_pad_x - 10.0).max(360.0);
-        let left_est = if narrow { 274.0 } else { 310.0 };
+        // Keep the search bar's position and resting width stable across Active/Archived tabs and
+        // shelf pagination (only scaling with window width or tightening if a narrow tag chip needs room).
+        let header_gap = if narrow { 6.0 } else { 8.0 };
+        let header_inner_w = (window_w - 74.0 - shelf_pad_x - 8.0).max(360.0);
+        let left_est = if narrow { 312.0 } else { 348.0 };
+        let slot_pad_l = 2.0;
+        let slot_pad_r = 2.0;
+        let slot_pad_x = slot_pad_l + slot_pad_r;
+        let stable_right_est = 34.0
+            + 4.0
+            + 34.0
+            + (58.0 + header_gap)
+            + (146.0 + header_gap)
+            + 34.0
+            + 2.0
+            + header_gap * 3.0;
         let tag_est = if active_tag.is_some() {
             if narrow { 96.0 } else { 136.0 }
         } else {
             34.0
         };
-        let overflow_est = if has_overflow { 66.0 + header_gap } else { 0.0 };
+        let overflow_est = if has_overflow { 58.0 + header_gap } else { 0.0 };
         let new_note_est = if tab == NoteTab::Active {
             146.0 + header_gap
         } else {
             0.0
         };
-        let right_est = 34.0
-            + 6.0
-            + tag_est
-            + overflow_est
-            + new_note_est
-            + 34.0
-            + if narrow { 2.0 } else { 8.0 }
-            + header_gap * 3.0;
-        let avail_search_w = (header_inner_w - left_est - right_est).max(168.0);
-        let rest_search_w = (284.0 + (avail_search_w - 320.0).max(0.0) * 0.30)
-            .clamp(240.0, 460.0)
-            .min(avail_search_w);
-        let expand_search_w = (rest_search_w + 84.0).min(560.0).min(avail_search_w);
-        let show_shortcut_hint = !narrow && rest_search_w >= 272.0;
+        let actual_right_est =
+            34.0 + 4.0 + tag_est + overflow_est + new_note_est + 34.0 + 2.0 + header_gap * 3.0;
+        let stable_avail = (header_inner_w - left_est - stable_right_est - slot_pad_x).max(168.0);
+        let actual_avail = (header_inner_w - left_est - actual_right_est - slot_pad_x).max(168.0);
+        let rest_search_w = (262.0 + (stable_avail - 262.0).max(0.0) * 0.36)
+            .clamp(240.0, 440.0)
+            .min(stable_avail)
+            .min(actual_avail);
+        let expand_search_w = (rest_search_w + 84.0).min(540.0).min(actual_avail);
+        let show_shortcut_hint = !narrow && rest_search_w >= 260.0;
 
         let search_slot: AnyElement = div()
-            .flex_1()
-            .min_w(px(140.0))
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .justify_center()
-            .px(px(if narrow { 4.0 } else { 8.0 }))
+            .justify_start()
+            .pl(px(slot_pad_l))
+            .pr(px(slot_pad_r))
             .child(ExpressiveSearchBar {
                 id: ElementId::from("expanded-search"),
                 debug_selector: Some("expanded-search-pill"),
@@ -973,6 +980,7 @@ impl ExpandedView {
 
         let shelf_tools: AnyElement = if multi_mode {
             div()
+                .debug_selector(|| "expanded-shelf-tools".to_owned())
                 .w(px(if narrow { 268.0 } else { 324.0 }))
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -980,10 +988,11 @@ impl ExpandedView {
                 .into_any_element()
         } else {
             div()
+                .debug_selector(|| "expanded-shelf-tools".to_owned())
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .flex_none()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon_btn_tip(
@@ -1063,7 +1072,7 @@ impl ExpandedView {
             .w_full()
             .h(px(38.0))
             .pl(px(shelf_pad_x))
-            .pr(px(10.0))
+            .pr(px(8.0))
             .flex()
             .flex_row()
             .items_center()
@@ -1085,7 +1094,7 @@ impl ExpandedView {
             )
             .child(
                 div()
-                    .ml(px(if narrow { 4.0 } else { 10.0 }))
+                    .ml(px(2.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1097,15 +1106,12 @@ impl ExpandedView {
                         theme,
                     )),
             )
-            .child(if show_centered_search {
-                search_slot
-            } else {
-                div().flex_1().min_w(px(4.0)).into_any_element()
-            })
+            .when(show_centered_search, |row| row.child(search_slot))
             .when(!state.empty_collection(), |row| row.child(shelf_tools))
             .when(has_overflow, |row| {
                 row.child(
                     div()
+                        .debug_selector(|| "expanded-shelf-chevrons".to_owned())
                         .flex()
                         .flex_row()
                         .items_center()
@@ -1114,8 +1120,8 @@ impl ExpandedView {
                         .child(
                             div()
                                 .id("expanded-shelf-prev")
-                                .w(px(32.0))
-                                .h(px(32.0))
+                                .w(px(28.0))
+                                .h(px(28.0))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
@@ -1145,8 +1151,8 @@ impl ExpandedView {
                         .child(
                             div()
                                 .id("expanded-shelf-next")
-                                .w(px(32.0))
-                                .h(px(32.0))
+                                .w(px(28.0))
+                                .h(px(28.0))
                                 .rounded_full()
                                 .flex()
                                 .items_center()
@@ -1176,26 +1182,23 @@ impl ExpandedView {
                         ),
                 )
             })
+            .child(div().flex_1().min_w(px(4.0)))
             .when(!state.empty_collection() && tab == NoteTab::Active, |row| {
                 row.child(new_note_btn)
             })
-            .child(
-                div()
-                    .ml(px(if narrow { 2.0 } else { 8.0 }))
-                    .child(icon_btn_tip(
-                        "expanded-close-btn",
-                        "close",
-                        "Hide to tray",
-                        34.0,
-                        16.0,
-                        theme.muted,
-                        None,
-                        theme.hover,
-                        |_, window, cx| {
-                            WindowController::close_current(window, cx);
-                        },
-                    )),
-            );
+            .child(div().ml(px(2.0)).child(icon_btn_tip(
+                "expanded-close-btn",
+                "close",
+                "Hide to tray",
+                34.0,
+                16.0,
+                theme.muted,
+                None,
+                theme.hover,
+                |_, window, cx| {
+                    WindowController::close_current(window, cx);
+                },
+            )));
 
         let mut tiles_strip = div()
             .id("expanded-shelf-tiles")
@@ -1232,78 +1235,172 @@ impl ExpandedView {
             let store_ctx = self.store.clone();
 
             let card_tag_bg = theme.card_tag_bg();
+            let has_footer = !note.tags.is_empty() || note.task_total > 0;
             let visible_tags = note.tags.iter().take(2);
             let extra_tags = note.tags.len().saturating_sub(2);
-            let mut bottom_row = div()
+            let bottom_row = has_footer.then(|| {
+                let mut row = div()
+                    .w_full()
+                    .h(px(20.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .overflow_hidden()
+                    .flex_none();
+
+                for tag in visible_tags {
+                    row = row.child(
+                        div()
+                            .h(px(20.0))
+                            .px(px(7.0))
+                            .rounded_full()
+                            .bg(card_tag_bg)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_none()
+                            .child(
+                                div()
+                                    .w(px(5.5))
+                                    .h(px(5.5))
+                                    .rounded_full()
+                                    .bg(theme.tag_fg(tag))
+                                    .flex_none(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.ink)
+                                    .child(format!("#{tag}")),
+                            ),
+                    );
+                }
+                if extra_tags > 0 {
+                    row = row.child(
+                        div()
+                            .h(px(20.0))
+                            .px(px(6.0))
+                            .rounded_full()
+                            .bg(card_tag_bg)
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.ink)
+                            .child(format!("+{extra_tags}")),
+                    );
+                }
+                if note.task_total > 0 {
+                    row = row.child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(3.5))
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(theme.ink)
+                            .child(orbit_icon("tasks", 12.5, theme.ink))
+                            .child(format!("{}/{}", note.task_done, note.task_total)),
+                    );
+                }
+                row
+            });
+
+            let preview_str = note.preview.trim();
+            let preview_text = (!preview_str.is_empty() && preview_str != "Empty note")
+                .then(|| preview_str.to_owned());
+            let show_pin_badge = note.pinned && !note.done;
+            let meta_w = 52.0
+                + if note.has_conflict { 11.0 } else { 0.0 }
+                + if note.agent_written { 17.0 } else { 0.0 }
+                + if show_pin_badge { 16.0 } else { 0.0 }
+                + if note.kind.is_private() { 15.5 } else { 0.0 };
+            let title_avail_w = (tile_w - 38.0 - meta_w).max(60.0);
+            #[allow(clippy::cast_precision_loss)]
+            let single_line_title = !title_str.contains('\n')
+                && (title_str.chars().count() as f32) * 8.0 <= title_avail_w;
+
+            let title_header = div()
                 .w_full()
-                .min_h(px(20.0))
                 .flex()
                 .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .overflow_hidden();
-
-            for tag in visible_tags {
-                bottom_row = bottom_row.child(
+                .items_start()
+                .gap(px(6.0))
+                .child(
                     div()
-                        .h(px(20.0))
-                        .px(px(7.0))
-                        .rounded_full()
-                        .bg(card_tag_bg)
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_DISPLAY)
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(px(20.0))
+                        .max_h(px(40.0))
+                        .text_color(theme.ink)
+                        .overflow_hidden()
+                        .child(title_str),
+                )
+                .child(
+                    div()
+                        .pt(px(2.5))
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
                         .flex_none()
-                        .child(
-                            div()
-                                .w(px(5.5))
-                                .h(px(5.5))
-                                .rounded_full()
-                                .bg(theme.tag_fg(tag))
-                                .flex_none(),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.ink)
-                                .child(format!("#{tag}")),
-                        ),
-                );
-            }
-            if extra_tags > 0 {
-                bottom_row = bottom_row.child(
-                    div()
-                        .h(px(20.0))
-                        .px(px(6.0))
-                        .rounded_full()
-                        .bg(card_tag_bg)
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.ink)
-                        .child(format!("+{extra_tags}")),
-                );
-            }
-            if note.task_total > 0 {
-                bottom_row = bottom_row.child(
-                    div()
-                        .ml_auto()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(3.5))
-                        .flex_none()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.ink)
-                        .child(orbit_icon("tasks", 12.5, theme.ink))
-                        .child(format!("{}/{}", note.task_done, note.task_total)),
+                        .when(note.has_conflict, |el| {
+                            el.child(
+                                div()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .bg(theme.warn)
+                                    .flex_none(),
+                            )
+                        })
+                        .when(note.agent_written, |el| {
+                            el.child(orbit_icon("mcp", 13.0, theme.ink))
+                        })
+                        .when(show_pin_badge, |el| {
+                            el.child(orbit_icon("pin", 12.0, theme.ink))
+                        })
+                        .when(note.kind.is_private(), |el| {
+                            el.child(orbit_icon("lock", 11.5, theme.ink))
+                        })
+                        .child(format_relative_time(note.updated_at)),
                 );
-            }
+
+            let preview_el = preview_text.map(|preview| {
+                if has_footer {
+                    div()
+                        .w_full()
+                        .h(px(16.0))
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(theme.ink.opacity(0.76))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(preview)
+                } else {
+                    div()
+                        .w_full()
+                        .text_size(px(12.0))
+                        .line_height(px(16.5))
+                        .max_h(px(if single_line_title { 49.5 } else { 33.0 }))
+                        .overflow_hidden()
+                        .text_color(theme.ink.opacity(0.76))
+                        .child(preview)
+                }
+            });
 
             let tile = div()
                 .id(("expanded-tile", idx))
@@ -1311,14 +1408,14 @@ impl ExpandedView {
                 .h_full()
                 .flex_none()
                 .px(px(14.0))
-                .py(px(13.0))
+                .py(px(12.0))
                 .bg(tile_bg)
                 .border_2()
                 .border_color(if is_current { theme.accent } else { tile_bg })
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .justify_between()
+                .when(has_footer, Styled::justify_between)
                 .cursor_pointer()
                 .on_click(move |ev, _, cx| {
                     let mods = ev.modifiers();
@@ -1339,56 +1436,12 @@ impl ExpandedView {
                     div()
                         .w_full()
                         .flex()
-                        .flex_row()
-                        .items_start()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(FONT_DISPLAY)
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(px(20.0))
-                                .max_h(px(40.0))
-                                .text_color(theme.ink)
-                                .overflow_hidden()
-                                .child(title_str),
-                        )
-                        .child(
-                            div()
-                                .pt(px(2.5))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.0))
-                                .flex_none()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(theme.ink)
-                                .when(note.has_conflict, |el| {
-                                    el.child(
-                                        div()
-                                            .w(px(7.0))
-                                            .h(px(7.0))
-                                            .rounded_full()
-                                            .bg(theme.warn)
-                                            .flex_none(),
-                                    )
-                                })
-                                .when(note.agent_written, |el| {
-                                    el.child(orbit_icon("mcp", 13.0, theme.ink))
-                                })
-                                .when(note.pinned, |el| {
-                                    el.child(orbit_icon("pin", 12.0, theme.ink))
-                                })
-                                .when(note.kind.is_private(), |el| {
-                                    el.child(orbit_icon("lock", 11.5, theme.ink))
-                                })
-                                .child(format_relative_time(note.updated_at)),
-                        ),
+                        .flex_col()
+                        .gap(px(if has_footer { 4.0 } else { 5.0 }))
+                        .child(title_header)
+                        .when_some(preview_el, ParentElement::child),
                 )
-                .child(bottom_row)
+                .when_some(bottom_row, ParentElement::child)
                 .map(NoteCard);
             tiles_strip = tiles_strip.child(tile);
         }
@@ -1517,29 +1570,31 @@ impl ExpandedView {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .child(ExpressiveIconToggle {
-                id: "insp-pin".into(),
-                icon_name: "pin",
-                tooltip: Some(SharedString::from(if is_pinned {
-                    "Unpin note"
-                } else {
-                    "Pin note"
-                })),
-                tooltip_side: TooltipSide::Bottom,
-                btn_size: 34.0,
-                icon_size: 18.0,
-                active_radius: 11.0,
-                selected: is_pinned,
-                idle_bg: None,
-                hover_bg: theme.hover,
-                active_bg: theme.pin_bg,
-                active_hover_bg: mix_hsla(theme.pin_bg, theme.pin_accent, 0.16),
-                idle_fg: theme.ink,
-                active_fg: theme.pin_accent,
-                badge: None,
-                on_click: Rc::new(move |_, _, cx| {
-                    store_pin.update(cx, |s, cx| s.toggle_pin(note_id, cx));
-                }),
+            .when(!is_done, |el| {
+                el.child(ExpressiveIconToggle {
+                    id: "insp-pin".into(),
+                    icon_name: "pin",
+                    tooltip: Some(SharedString::from(if is_pinned {
+                        "Unpin note"
+                    } else {
+                        "Pin note"
+                    })),
+                    tooltip_side: TooltipSide::Bottom,
+                    btn_size: 34.0,
+                    icon_size: 18.0,
+                    active_radius: 11.0,
+                    selected: is_pinned,
+                    idle_bg: None,
+                    hover_bg: theme.hover,
+                    active_bg: theme.pin_bg,
+                    active_hover_bg: mix_hsla(theme.pin_bg, theme.pin_accent, 0.16),
+                    idle_fg: theme.ink,
+                    active_fg: theme.pin_accent,
+                    badge: None,
+                    on_click: Rc::new(move |_, _, cx| {
+                        store_pin.update(cx, |s, cx| s.toggle_pin(note_id, cx));
+                    }),
+                })
             })
             .child(icon_btn_tip(
                 "insp-done",

@@ -135,8 +135,8 @@ fun NotesHomeScreen(
 ) {
     val colors = MaterialTheme.colorScheme
     val orbit = LocalOrbitColors.current
-    val pinned = state.notes.filter { it.pinned }
-    val others = state.notes.filterNot { it.pinned }
+    val pinned = if (state.tab == NoteTab.Archive) emptyList() else state.notes.filter { it.pinned }
+    val others = if (state.tab == NoteTab.Archive) state.notes else state.notes.filterNot { it.pinned }
     val topStripBg by animateColorAsState(
         targetValue = if (state.inVault) orbit.vaultStrip else colors.surface,
         animationSpec = tween(220),
@@ -214,7 +214,6 @@ fun NotesHomeScreen(
                             vaultUnlocked = state.vaultStatus.unlocked,
                             remainingSecs = state.vaultStatus.remainingSecs?.toLong(),
                             dynamicColor = state.androidPrefs.dynamicColor,
-                            archived = state.tab == NoteTab.Archive,
                             syncState = state.syncState,
                             onHomeClick = onExitVault,
                             onVaultClick = if (inVault) onLockVault else onOpenVault,
@@ -393,7 +392,6 @@ private fun HomeTopBar(
     vaultUnlocked: Boolean,
     remainingSecs: Long?,
     dynamicColor: Boolean,
-    archived: Boolean,
     syncState: FfiSyncState,
     onHomeClick: () -> Unit,
     onVaultClick: () -> Unit,
@@ -451,8 +449,8 @@ private fun HomeTopBar(
             )
         }
 
-        // Lock button smoothly expands into `[ 🔒 4:59 ]` pill when unlocked!
-        // Uses Coral (tertiary) on default theme for distinct 3-color Private Vault identity.
+        // State-based padlock button: closed (`Lock`) while locked, smoothly expands into
+        // `[ 🔓 4:59 ]` coral pill while unlocked.
         val lockBg by animateColorAsState(
             targetValue = when {
                 inVault -> colors.tertiary
@@ -484,7 +482,7 @@ private fun HomeTopBar(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = if (inVault) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                    imageVector = if (vaultUnlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
                     contentDescription = when {
                         inVault -> "Lock private notes"
                         vaultUnlocked -> "Open private notes"
@@ -616,8 +614,10 @@ private fun BulkSelectionBar(
                 IconButton(onClick = onSelectAll) {
                     Icon(Icons.Outlined.SelectAll, contentDescription = "Select all")
                 }
-                IconButton(onClick = onBulkPin, enabled = count > 0) {
-                    Icon(Icons.Outlined.PushPin, contentDescription = "Toggle pins")
+                if (!inArchive) {
+                    IconButton(onClick = onBulkPin, enabled = count > 0) {
+                        Icon(Icons.Outlined.PushPin, contentDescription = "Toggle pins")
+                    }
                 }
                 IconButton(onClick = onBulkDone, enabled = count > 0) {
                     Icon(
@@ -1065,7 +1065,7 @@ private fun NotesEmptyState(
                 hasFilter && hasTag && !hasQuery -> Icons.Rounded.Tag
                 hasFilter -> Icons.Rounded.Search
                 inArchive -> Icons.Rounded.Archive
-                inVault -> Icons.Outlined.LockOpen
+                inVault -> Icons.Outlined.Lock
                 else -> Icons.Outlined.Description
             },
             contentDescription = null,

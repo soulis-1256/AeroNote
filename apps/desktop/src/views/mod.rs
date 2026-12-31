@@ -657,17 +657,19 @@ pub fn render_bulk_bar(
             theme.hover,
             move |_, _, cx| store_all.update(cx, AppStore::bulk_select_all),
         ))
-        .child(icon_btn_tip(
-            "bulk-pin",
-            "pin",
-            "Pin selected",
-            28.0,
-            15.0,
-            theme.ink,
-            None,
-            theme.hover,
-            move |_, _, cx| store_pin.update(cx, AppStore::bulk_toggle_pin),
-        ))
+        .when(!is_done_tab, |el| {
+            el.child(icon_btn_tip(
+                "bulk-pin",
+                "pin",
+                "Pin selected",
+                28.0,
+                15.0,
+                theme.ink,
+                None,
+                theme.hover,
+                move |_, _, cx| store_pin.update(cx, AppStore::bulk_toggle_pin),
+            ))
+        })
         .child(icon_btn_tip(
             "bulk-done",
             if is_done_tab { "restore" } else { "archive" },
@@ -1092,17 +1094,19 @@ fn render_expanded_collection_tabs(
         .items_center()
         .gap(px(2.5));
 
-    for (idx, (target, id, label, tip)) in [
+    for (idx, (target, id, label, tab_w, tip)) in [
         (
             NoteTab::Active,
             "expanded-tab-active",
             "Active",
+            68.0_f32,
             "Show active notes",
         ),
         (
             NoteTab::Archive,
             "expanded-tab-archived",
             "Archived",
+            84.0_f32,
             "Show archived notes",
         ),
     ]
@@ -1117,7 +1121,9 @@ fn render_expanded_collection_tabs(
         row = row.child(
             div()
                 .id(id)
+                .w(px(tab_w))
                 .h(px(height))
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1148,8 +1154,7 @@ fn render_expanded_collection_tabs(
                         let inner_r = 6.0 + (outer_r - 6.0) * p;
                         let left_r = if is_first { outer_r } else { inner_r };
                         let right_r = if is_first { inner_r } else { outer_r };
-                        el.px(px(13.0 + 2.0 * p))
-                            .rounded_tl(px(left_r))
+                        el.rounded_tl(px(left_r))
                             .rounded_bl(px(left_r))
                             .rounded_tr(px(right_r))
                             .rounded_br(px(right_r))
@@ -2334,15 +2339,26 @@ fn render_markdown_preview_inner(
                     full_code.push(' ');
                 }
 
+                let is_copied = store.read(cx).is_code_block_copied(note_id, block_idx);
+                let lang_label = if lang.trim().is_empty() {
+                    "Code".to_owned()
+                } else {
+                    lang
+                };
+                let copy_bg = if is_copied { theme.select } else { theme.soft };
+                let copy_ink = if is_copied { theme.accent } else { theme.ink };
+                let copy_hover_bg = theme.select;
+                let copy_hover_ink = theme.accent;
+
                 let code_lines = div()
                     .id(("code-scroll", block_idx))
                     .w_full()
                     .overflow_x_scroll()
                     .px(px(14.0))
-                    .py(px(10.0))
+                    .py(px(12.0))
                     .font_family(FONT_MONO)
                     .text_size(px(13.0))
-                    .line_height(px(20.0))
+                    .line_height(px(20.5))
                     .text_color(theme.ink)
                     .whitespace_nowrap()
                     .cursor(CursorStyle::IBeam)
@@ -2356,12 +2372,13 @@ fn render_markdown_preview_inner(
                 container = container.child(
                     div()
                         .w_full()
-                        .my(px(4.0))
-                        .rounded(px(10.0))
-                        .bg(theme.code_bg)
-                        .border_1()
-                        .border_color(theme.line)
-                        .overflow_hidden()
+                        .my(px(6.0))
+                        .p(px(6.0))
+                        .rounded(px(18.0))
+                        .bg(theme.panel)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
                         .when(!read_only, |el| {
                             el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                                 cx.stop_propagation();
@@ -2379,57 +2396,80 @@ fn render_markdown_preview_inner(
                         })
                         .child(
                             div()
-                                .h(px(33.0))
-                                .px(px(12.0))
-                                .border_b_1()
-                                .border_color(theme.line)
+                                .w_full()
+                                .px(px(6.0))
+                                .pt(px(2.0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(8.0))
                                 .child(
                                     div()
+                                        .h(px(24.0))
+                                        .px(px(9.0))
+                                        .rounded_full()
+                                        .bg(theme.soft)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
                                         .font_family(FONT_MONO)
-                                        .text_size(px(12.0))
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.muted)
-                                        .child(lang),
+                                        .child(orbit_icon("code", 13.0, theme.accent))
+                                        .child(lang_label),
                                 )
                                 .child(
                                     div()
                                         .id(("copy-code", block_idx))
-                                        .h(px(24.0))
-                                        .px(px(8.0))
-                                        .rounded_full()
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(if is_copied { 9.0 } else { 13.0 }))
+                                        .bg(copy_bg)
+                                        .text_color(copy_ink)
                                         .flex()
                                         .flex_row()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(px(5.0))
                                         .cursor_pointer()
                                         .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .font_family(FONT_DISPLAY)
-                                        .text_color(theme.muted)
-                                        .hover({
-                                            let hover = theme.hover;
-                                            let ink = theme.ink;
-                                            move |s| s.bg(hover).text_color(ink)
+                                        .hover(move |s| {
+                                            s.bg(copy_hover_bg).text_color(copy_hover_ink)
                                         })
+                                        .active(|s| s.rounded(px(9.0)))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
                                         .on_click(move |_, _, cx| {
                                             store_copy.update(cx, |s, cx| {
-                                                s.copy_text(
+                                                s.copy_code_block(
+                                                    note_id,
+                                                    block_idx,
                                                     code_for_copy.clone(),
-                                                    "code block",
                                                     cx,
                                                 );
                                             });
                                         })
-                                        .child(orbit_icon("copy", 13.0, theme.muted))
-                                        .child("Copy"),
+                                        .child(orbit_icon(
+                                            if is_copied { "check" } else { "copy" },
+                                            13.0,
+                                            copy_ink,
+                                        ))
+                                        .child(if is_copied { "Copied" } else { "Copy" }),
                                 ),
                         )
-                        .child(code_lines),
+                        .child(
+                            div()
+                                .w_full()
+                                .rounded(px(13.0))
+                                .bg(theme.code_bg)
+                                .overflow_hidden()
+                                .child(code_lines),
+                        ),
                 );
             }
         }
@@ -2953,9 +2993,10 @@ pub fn render_toast(
                     .items_center()
                     .gap(px(10.0))
                     .text_size(px(12.5))
+                    .line_height(px(17.5))
                     .font_weight(FontWeight::MEDIUM)
                     .font_family(FONT_DISPLAY)
-                    .child(div().min_w_0().truncate().child(toast.message))
+                    .child(div().min_w_0().child(toast.message))
                     .when_some(action_btn, ParentElement::child),
             )
             .with_animation("toast-enter", motion::entrance(210), move |el, t| {

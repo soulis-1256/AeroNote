@@ -775,6 +775,104 @@ mod tests {
     }
 
     #[gpui::test]
+    fn expanded_search_bar_stays_stationary_across_active_and_archived(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        for i in 0..5 {
+            engine
+                .create_note(CreateNoteRequest {
+                    title: format!("Active note {i}"),
+                    content: "body".to_owned(),
+                    tags: vec![],
+                    pinned: false,
+                    done: false,
+                    private: false,
+                })
+                .expect("create active note");
+        }
+        for i in 0..5 {
+            engine
+                .create_note(CreateNoteRequest {
+                    title: format!("Archived note {i}"),
+                    content: "body".to_owned(),
+                    tags: vec![],
+                    pinned: false,
+                    done: true,
+                    private: false,
+                })
+                .expect("create archived note");
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+
+        for win_w in [EXPANDED_WIDTH, 1600.0] {
+            let win = cx.open_window(size(px(win_w), px(EXPANDED_HEIGHT)), |w, cx| {
+                let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+                Root::new(view, w, cx)
+            });
+            let mut vcx = VisualTestContext::from_window(win.into(), cx);
+            store.update(cx, |s, cx| s.set_tab(NoteTab::Active, cx));
+            vcx.run_until_parked();
+            let active_bounds = vcx
+                .debug_bounds("expanded-search-pill")
+                .expect("active search bounds");
+            let active_tools = vcx
+                .debug_bounds("expanded-shelf-tools")
+                .expect("active tools bounds");
+            let active_chevrons = vcx
+                .debug_bounds("expanded-shelf-chevrons")
+                .expect("active chevrons bounds");
+
+            store.update(cx, |s, cx| s.set_tab(NoteTab::Archive, cx));
+            // Verify zero mid-spring wobble as well as final settled position.
+            for _ in 0..10 {
+                vcx.background_executor
+                    .advance_clock(std::time::Duration::from_millis(16));
+                vcx.run_until_parked();
+                assert_eq!(
+                    vcx.debug_bounds("expanded-search-pill"),
+                    Some(active_bounds),
+                    "search bar must not wobble mid-transition at width {win_w}"
+                );
+            }
+            let archived_bounds = vcx
+                .debug_bounds("expanded-search-pill")
+                .expect("archived search bounds");
+            let archived_tools = vcx
+                .debug_bounds("expanded-shelf-tools")
+                .expect("archived tools bounds");
+            let archived_chevrons = vcx
+                .debug_bounds("expanded-shelf-chevrons")
+                .expect("archived chevrons bounds");
+
+            assert_eq!(
+                active_bounds, archived_bounds,
+                "search bar must not move or resize between Active and Archived at width {win_w}: active={active_bounds:?}, archived={archived_bounds:?}"
+            );
+            assert_eq!(
+                active_tools, archived_tools,
+                "select and tag filter buttons must stay anchored next to search between Active and Archived at width {win_w}: active={active_tools:?}, archived={archived_tools:?}"
+            );
+            assert_eq!(
+                active_chevrons, archived_chevrons,
+                "shelf pagination chevrons must stay anchored between Active and Archived at width {win_w}: active={active_chevrons:?}, archived={archived_chevrons:?}"
+            );
+            let _ = win.update(cx, |_, w, _| w.remove_window());
+        }
+
+        engine.shutdown();
+    }
+
+    #[gpui::test]
     fn compact_and_expanded_share_single_store_without_state_loss(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
@@ -2136,7 +2234,7 @@ mod tests {
             assert!(s.dialog.is_none());
             assert_eq!(
                 s.toast.as_ref().map(|t| t.message.as_str()),
-                Some("Note moved to archive")
+                Some("\"First Note\" moved to Archive")
             );
         });
 
@@ -2161,7 +2259,7 @@ mod tests {
             assert_eq!(s.notes.len(), 0);
             assert_eq!(
                 s.toast.as_ref().map(|t| t.message.as_str()),
-                Some("Note was deleted")
+                Some("\"Second Note\" was deleted")
             );
         });
 
@@ -2186,10 +2284,30 @@ mod tests {
             assert!(s.active_note.is_none());
             assert_eq!(
                 s.toast.as_ref().map(|t| t.message.as_str()),
-                Some("Note moved to Active")
+                Some("\"First Note\" moved to Active")
             );
         });
 
         engine.shutdown();
+    }
+
+    #[test]
+    fn format_note_toast_truncates_and_falls_back() {
+        assert_eq!(
+            crate::store::format_note_toast("   ", "was deleted", 30),
+            "Note was deleted"
+        );
+        assert_eq!(
+            crate::store::format_note_toast("hadal 0.6.0", "archived", 30),
+            "\"hadal 0.6.0\" archived"
+        );
+        assert_eq!(
+            crate::store::format_note_toast(
+                "Quarterly infrastructure roadmap & architecture notes",
+                "moved to Archive",
+                20
+            ),
+            "\"Quarterly infrastru…\" moved to Archive"
+        );
     }
 }

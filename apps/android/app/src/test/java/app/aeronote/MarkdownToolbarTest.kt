@@ -7,6 +7,7 @@ import app.aeronote.ui.components.applyMarkdownFormat
 import app.aeronote.ui.components.detectActiveFormats
 import app.aeronote.ui.components.handleListContinuationOnEnter
 import app.aeronote.ui.components.parseOrderedPrefix
+import app.aeronote.ui.state.formatNoteToast
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -104,8 +105,46 @@ class MarkdownToolbarTest {
         assertEquals("- hello", applyMarkdownFormat(word, MarkdownFormatAction.Bullet).text)
         assertEquals("1. hello", applyMarkdownFormat(word, MarkdownFormatAction.NumberedList).text)
         assertEquals("- [ ] hello", applyMarkdownFormat(word, MarkdownFormatAction.Checklist).text)
-        assertEquals("`hello`", applyMarkdownFormat(word, MarkdownFormatAction.CodeBlock).text)
+        assertEquals("```\nhello\n```", applyMarkdownFormat(word, MarkdownFormatAction.CodeBlock).text)
         assertEquals("> hello", applyMarkdownFormat(word, MarkdownFormatAction.Quote).text)
+    }
+
+    @Test
+    fun codeBlock_alwaysTogglesFencedBlocksAndDetectsOnlyFences() {
+        val wrapped = applyMarkdownFormat(TextFieldValue("cargo test", TextRange(0, 10)), MarkdownFormatAction.CodeBlock)
+        assertEquals("```\ncargo test\n```", wrapped.text)
+        assertEquals(TextRange(4, 14), wrapped.selection)
+
+        val unwrapped = applyMarkdownFormat(wrapped, MarkdownFormatAction.CodeBlock)
+        assertEquals("cargo test", unwrapped.text)
+        assertEquals(TextRange(0, 10), unwrapped.selection)
+
+        val inserted = applyMarkdownFormat(TextFieldValue("run ", TextRange(4)), MarkdownFormatAction.CodeBlock)
+        assertEquals("run \n```\n\n```", inserted.text)
+        assertEquals(TextRange(9), inserted.selection)
+
+        assertEquals(setOf(MarkdownFormatAction.CodeBlock), detectActiveFormats(wrapped.text, TextRange(6)))
+        assertEquals(emptySet<MarkdownFormatAction>(), detectActiveFormats("inline `code` here", TextRange(9)))
+    }
+
+    @Test
+    fun formatNoteToast_includesTitleTruncatesSafelyAndFallsBackWhenUntitled() {
+        assertEquals(
+            "\"Meeting notes\" moved to Archive",
+            formatNoteToast("Meeting notes", "moved to Archive"),
+        )
+        assertEquals(
+            "\"hadal 0.6.0\" archived",
+            formatNoteToast("hadal 0.6.0", "archived"),
+        )
+        assertEquals(
+            "Note was deleted",
+            formatNoteToast("   ", "was deleted"),
+        )
+        assertEquals(
+            "\"Quarterly infrastru…\" moved to Archive",
+            formatNoteToast("Quarterly infrastructure roadmap notes", "moved to Archive", maxTitleChars = 20),
+        )
     }
 
     @Test

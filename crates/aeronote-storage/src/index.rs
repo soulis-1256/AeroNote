@@ -94,6 +94,32 @@ impl IndexDb {
         if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('notes') WHERE name='agent_written')",[],|row|row.get::<_,bool>(0)).map_err(|e|DomainError::StorageFailure(e.to_string()))? {
             conn.execute("ALTER TABLE notes ADD COLUMN agent_written INTEGER NOT NULL DEFAULT 0",[]).map_err(|e|DomainError::StorageFailure(e.to_string()))?;
         }
+        // Refresh cached previews for notes previously indexed as `"Empty note"` (e.g. code-only
+        // notes before `extract_preview` fell back to fenced code lines).
+        let stale_previews: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, body FROM notes WHERE preview = 'Empty note' AND TRIM(body) != ''",
+                )
+                .map_err(|e| DomainError::StorageFailure(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| DomainError::StorageFailure(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DomainError::StorageFailure(e.to_string()))?
+        };
+        for (id, body) in stale_previews {
+            let preview = aeronote_domain::extract_preview(&body);
+            if preview != "Empty note" {
+                conn.execute(
+                    "UPDATE notes SET preview = ?1 WHERE id = ?2",
+                    params![preview, id],
+                )
+                .map_err(|e| DomainError::StorageFailure(e.to_string()))?;
+            }
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })

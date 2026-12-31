@@ -92,8 +92,19 @@ fn draft_rename_archive_and_restore_keep_the_correct_file() {
     assert!(!dir.path().join(&draft.filename).exists());
     assert!(dir.path().join(&renamed.filename).exists());
 
+    let pinned = engine.toggle_pin(draft.id()).expect("pin");
+    assert!(pinned.frontmatter.pinned);
+
     let archived = engine.toggle_done(draft.id()).expect("archive");
     assert!(archived.frontmatter.done);
+    assert!(
+        !archived.frontmatter.pinned,
+        "archiving a pinned note must automatically clear pinned"
+    );
+    assert!(
+        engine.toggle_pin(draft.id()).is_err(),
+        "archived notes cannot be pinned"
+    );
     assert_eq!(archived.filename, format!("archive/{}", renamed.filename));
     assert!(!dir.path().join(&renamed.filename).exists());
     assert!(dir.path().join(&archived.filename).exists());

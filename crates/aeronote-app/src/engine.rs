@@ -841,7 +841,7 @@ impl AeroNoteEngine {
         }
         let now = now_whole_secs();
         let mut fm = Frontmatter::new(req.title, req.tags, now);
-        fm.pinned = req.pinned;
+        fm.pinned = req.pinned && !req.done;
         fm.done = req.done;
 
         let filename = if !req.private && defer_filename {
@@ -1064,19 +1064,27 @@ impl AeroNoteEngine {
         Ok(note)
     }
 
-    /// Toggles the `done` flag on a note.
+    /// Toggles the `done` flag on a note. Archiving automatically clears `pinned`.
     pub fn toggle_done(&self, id: NoteId) -> DomainResult<Note> {
         let mut note = self.get_note(id)?;
         note.frontmatter.done = !note.frontmatter.done;
+        if note.frontmatter.done {
+            note.frontmatter.pinned = false;
+        }
         note.frontmatter.updated_at = now_whole_secs();
         self.persist_note(&mut note)?;
         self.emit(EngineEvent::NoteUpdated { id: note.id() });
         Ok(note)
     }
 
-    /// Toggles the `pinned` flag on a note.
+    /// Toggles the `pinned` flag on a note. Archived notes cannot be pinned.
     pub fn toggle_pin(&self, id: NoteId) -> DomainResult<Note> {
         let mut note = self.get_note(id)?;
+        if note.frontmatter.done && !note.frontmatter.pinned {
+            return Err(DomainError::InvalidInput(
+                "archived notes cannot be pinned".to_owned(),
+            ));
+        }
         note.frontmatter.pinned = !note.frontmatter.pinned;
         note.frontmatter.updated_at = now_whole_secs();
         self.persist_note(&mut note)?;

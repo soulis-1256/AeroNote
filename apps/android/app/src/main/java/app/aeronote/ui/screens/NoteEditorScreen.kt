@@ -505,13 +505,15 @@ fun NoteEditorScreen(
                                 )
                                 HorizontalDivider()
                             }
-                            DropdownMenuItem(
-                                text = { Text(if (note.pinned) "Unpin note" else "Pin note") },
-                                leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
-                                onClick = {
-                                    onTogglePin()
-                                },
-                            )
+                            if (!note.done) {
+                                DropdownMenuItem(
+                                    text = { Text(if (note.pinned) "Unpin note" else "Pin note") },
+                                    leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
+                                    onClick = {
+                                        onTogglePin()
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(if (note.done) "Unarchive" else "Archive") },
                                 leadingIcon = {
@@ -1277,7 +1279,7 @@ private fun ExpressiveEditorFormatBar(
                         )
                         FormatBarIconButton(
                             icon = Icons.Outlined.Code,
-                            contentDescription = "Code",
+                            contentDescription = "Code block",
                             active = MarkdownFormatAction.CodeBlock in activeFormats,
                             onClick = { onFormat(MarkdownFormatAction.CodeBlock) },
                         )

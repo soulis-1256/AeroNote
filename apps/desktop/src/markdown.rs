@@ -123,7 +123,6 @@ pub fn detect_active_formats(text: &str, selection: Range<usize>) -> ActiveForma
     let rel_end = end.saturating_sub(line_start).min(line.len());
     out.bold = is_wrapped_in_pair(line, rel_start, rel_end, "**");
     out.strike = is_wrapped_in_pair(line, rel_start, rel_end, "~~");
-    out.code = is_wrapped_in_char(line, rel_start, rel_end, '`');
     out.italic = is_wrapped_in_single_asterisk(line, rel_start, rel_end);
     out
 }
@@ -148,17 +147,6 @@ fn is_wrapped_in_pair(line: &str, start: usize, end: usize, marker: &str) -> boo
     before % 2 == 1 && after > 0
 }
 
-fn is_wrapped_in_char(line: &str, start: usize, end: usize, ch: char) -> bool {
-    let bytes = line.as_bytes();
-    let b = ch as u8;
-    if start >= 1 && end < bytes.len() && bytes[start - 1] == b && bytes[end] == b {
-        return true;
-    }
-    let before = line[..start].matches(ch).count();
-    let after = line[end..].matches(ch).count();
-    before % 2 == 1 && after > 0
-}
-
 fn is_wrapped_in_single_asterisk(line: &str, start: usize, end: usize) -> bool {
     let bytes = line.as_bytes();
     let is_single_at = |idx: usize| -> bool {
@@ -179,8 +167,9 @@ fn is_wrapped_in_single_asterisk(line: &str, start: usize, end: usize) -> bool {
 ///   inserts empty paired delimiters with caret centered (`**|**`) when nothing is selected,
 ///   and removes empty or surrounding delimiters when toggled a second time. Never injects
 ///   dummy placeholder words like `"bold"`.
-/// - Code (`CodeBlock`): toggles inline `` `...` `` for single-line / non-empty lines, or
-///   fenced ```` ```\n...\n``` ```` for multi-line selections and blank lines.
+/// - Code (`CodeBlock`): always toggles fenced ```` ```\n...\n``` ```` code blocks — wrapping
+///   single-line or multi-line selections, inserting a fenced block at the caret, and unwrapping
+///   when already inside or selecting a fenced block.
 /// - Block (`H1`, `H2`, `Bullet`, `Checklist`, `Quote`): toggles or swaps the line prefix
 ///   across every line touched by the caret/selection without splitting lines.
 #[must_use]
@@ -534,63 +523,97 @@ fn compute_inline_toggle(text: &str, sel: Range<usize>, marker: &str) -> FormatE
     }
 }
 
+struct EnclosingFence {
+    open_start: usize,
+    body_start: usize,
+    body_end: usize,
+    close_end: usize,
+}
+
+fn find_enclosing_code_fence(text: &str, start: usize, end: usize) -> Option<EnclosingFence> {
+    let mut pos = 0usize;
+    let mut open: Option<(usize, usize)> = None;
+    let bytes = text.as_bytes();
+    while pos <= text.len() {
+        let nl = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
+        let line = &text[pos..nl];
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with("```") {
+            if let Some((open_start, body_start)) = open.take() {
+                let close_end = nl;
+                let body_end = if pos > body_start && bytes.get(pos - 1) == Some(&b'\n') {
+                    pos - 1
+                } else {
+                    pos.max(body_start)
+                };
+                if start >= open_start && end <= close_end {
+                    return Some(EnclosingFence {
+                        open_start,
+                        body_start,
+                        body_end,
+                        close_end,
+                    });
+                }
+            } else {
+                let body_start = if nl < text.len() { nl + 1 } else { nl };
+                open = Some((pos, body_start));
+            }
+        }
+        if nl >= text.len() {
+            break;
+        }
+        pos = nl + 1;
+    }
+    None
+}
+
 fn compute_code_toggle(text: &str, sel: Range<usize>) -> FormatEdit {
     let start = sel.start;
     let end = sel.end;
 
-    if start < end {
-        let selected = &text[start..end];
-        if selected.contains('\n') {
-            if let Some(inner) = selected
-                .strip_prefix("```\n")
-                .and_then(|s| s.strip_suffix("\n```"))
-            {
-                let owned = inner.to_owned();
-                let new_end = start + owned.len();
-                return FormatEdit {
-                    replace_range: start..end,
-                    replacement: owned,
-                    new_selection: start..new_end,
-                };
-            }
-            // Also unwrap when fences sit immediately outside the selection (second click toggle)
-            if start >= 4 && text[..start].ends_with("```\n") && text[end..].starts_with("\n```") {
-                let owned = selected.to_owned();
-                let new_start = start - 4;
-                let new_end = new_start + owned.len();
-                return FormatEdit {
-                    replace_range: (start - 4)..(end + 4),
-                    replacement: owned,
-                    new_selection: new_start..new_end,
-                };
-            }
-            let wrapped = format!("```\n{selected}\n```");
+    // 1. Inside or spanning an existing fenced code block -> unwrap or remove if empty.
+    if let Some(fence) = find_enclosing_code_fence(text, start, end) {
+        let inner = if fence.body_end > fence.body_start {
+            &text[fence.body_start..fence.body_end]
+        } else {
+            ""
+        };
+        if inner.is_empty() {
             return FormatEdit {
-                replace_range: start..end,
-                replacement: wrapped,
-                new_selection: (start + 4)..(end + 4),
+                replace_range: fence.open_start..fence.close_end,
+                replacement: String::new(),
+                new_selection: fence.open_start..fence.open_start,
             };
         }
-        return compute_inline_toggle(text, start..end, "`");
-    }
-
-    // Caret only: check if inside empty fenced block ```\n|\n```
-    let fence_open = "```\n";
-    let fence_close = "\n```";
-    if start >= fence_open.len()
-        && text[..start].ends_with(fence_open)
-        && text[start..].starts_with(fence_close)
-    {
-        let r_start = start - fence_open.len();
-        let r_end = start + fence_close.len();
+        let owned = inner.to_owned();
+        let mapped_start =
+            start.saturating_sub(fence.body_start).min(owned.len()) + fence.open_start;
+        let mapped_end = end.saturating_sub(fence.body_start).min(owned.len()) + fence.open_start;
         return FormatEdit {
-            replace_range: r_start..r_end,
-            replacement: String::new(),
-            new_selection: r_start..r_start,
+            replace_range: fence.open_start..fence.close_end,
+            replacement: owned,
+            new_selection: mapped_start..mapped_end.max(mapped_start),
         };
     }
 
-    // On a blank line, insert a fenced code block with caret on the inner line
+    // 2. Non-empty selection -> always wrap in a fenced code block (single-line or multi-line).
+    if start < end {
+        let selected = &text[start..end];
+        let need_leading_nl = start > 0 && !text[..start].ends_with('\n');
+        let need_trailing_nl = end < text.len() && !text[end..].starts_with('\n');
+        let prefix = if need_leading_nl { "\n```\n" } else { "```\n" };
+        let suffix = if need_trailing_nl { "\n```\n" } else { "\n```" };
+        let wrapped = format!("{prefix}{selected}{suffix}");
+        let new_start = start + prefix.len();
+        let new_end = new_start + selected.len();
+        return FormatEdit {
+            replace_range: start..end,
+            replacement: wrapped,
+            new_selection: new_start..new_end,
+        };
+    }
+
+    // 3. Collapsed caret on a blank line -> replace line with an empty fenced block.
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
     if text[line_start..line_end].trim().is_empty() {
@@ -603,8 +626,18 @@ fn compute_code_toggle(text: &str, sel: Range<usize>) -> FormatEdit {
         };
     }
 
-    // Inline on a non-empty line -> toggle inline backticks `` `|` ``
-    compute_inline_toggle(text, start..start, "`")
+    // 4. Collapsed caret on a non-empty line -> insert a fenced block cleanly on its own lines.
+    let need_leading_nl = start > 0 && !text[..start].ends_with('\n');
+    let need_trailing_nl = start < text.len() && !text[start..].starts_with('\n');
+    let prefix = if need_leading_nl { "\n```\n" } else { "```\n" };
+    let suffix = if need_trailing_nl { "\n```\n" } else { "\n```" };
+    let block = format!("{prefix}{suffix}");
+    let caret = start + prefix.len();
+    FormatEdit {
+        replace_range: start..start,
+        replacement: block,
+        new_selection: caret..caret,
+    }
 }
 
 fn strip_any_block_prefix(line: &str) -> &str {
@@ -1637,14 +1670,37 @@ aeronote toggle --expanded
         assert_eq!(apply_edit("# Title", &plain), "Title");
         assert_eq!(plain.new_selection, 5..5);
 
-        // Inline code on non-empty line vs fenced block on blank line
-        let inline = compute_markdown_format("run ", 4..4, FormatAction::CodeBlock);
-        assert_eq!(apply_edit("run ", &inline), "run ``");
-        assert_eq!(inline.new_selection, 5..5);
+        // Code block always inserts/toggles fenced ``` blocks (never single backticks)
+        let after_text = compute_markdown_format("run ", 4..4, FormatAction::CodeBlock);
+        assert_eq!(apply_edit("run ", &after_text), "run \n```\n\n```");
+        assert_eq!(after_text.new_selection, 9..9);
 
         let fenced = compute_markdown_format("", 0..0, FormatAction::CodeBlock);
         assert_eq!(apply_edit("", &fenced), "```\n\n```");
         assert_eq!(fenced.new_selection, 4..4);
+
+        // Toggling empty fenced block removes it cleanly
+        let removed = compute_markdown_format("```\n\n```", 4..4, FormatAction::CodeBlock);
+        assert_eq!(apply_edit("```\n\n```", &removed), "");
+        assert_eq!(removed.new_selection, 0..0);
+
+        // Single-line selection wraps into fenced block and toggles cleanly back
+        let wrapped = compute_markdown_format("cargo test", 0..10, FormatAction::CodeBlock);
+        let wrapped_text = apply_edit("cargo test", &wrapped);
+        assert_eq!(wrapped_text, "```\ncargo test\n```");
+        assert_eq!(wrapped.new_selection, 4..14);
+
+        let unwrapped = compute_markdown_format(
+            &wrapped_text,
+            wrapped.new_selection.clone(),
+            FormatAction::CodeBlock,
+        );
+        assert_eq!(apply_edit(&wrapped_text, &unwrapped), "cargo test");
+        assert_eq!(unwrapped.new_selection, 0..10);
+
+        // Active format detection highlights CodeBlock for fenced blocks, not inline backticks
+        assert!(detect_active_formats(&wrapped_text, 6..6).code);
+        assert!(!detect_active_formats("use `cargo` now", 7..7).code);
     }
 
     #[test]

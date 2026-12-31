@@ -765,7 +765,11 @@ impl AeroNoteBridge {
             scope: filter.scope.into(),
             done: filter.done,
             tag: filter.tag.filter(|t| !t.trim().is_empty()),
-            sort: NoteSort::PinnedThenUpdatedDesc,
+            sort: if filter.done == Some(true) {
+                NoteSort::UpdatedDesc
+            } else {
+                NoteSort::PinnedThenUpdatedDesc
+            },
             ..NoteFilter::default()
         };
         let query = filter.query.unwrap_or_default();

@@ -518,10 +518,13 @@ pub fn extract_markdown_image_targets(body: &str) -> Vec<String> {
     targets
 }
 
-/// Extracts a clean single-line summary excerpt from Markdown, ignoring code fences.
+/// Extracts a clean single-line summary excerpt from Markdown, preferring prose outside code
+/// fences and falling back to the first non-empty code line (or image caption) when a note
+/// contains only code blocks or images.
 #[must_use]
 pub fn extract_preview(body: &str) -> String {
     let mut in_code = false;
+    let mut first_code_line: Option<String> = None;
     let mut first_image_alt: Option<String> = None;
     for line in body.lines() {
         let trimmed = line.trim();
@@ -529,7 +532,13 @@ pub fn extract_preview(body: &str) -> String {
             in_code = !in_code;
             continue;
         }
-        if in_code || trimmed.is_empty() {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_code {
+            if first_code_line.is_none() {
+                first_code_line = Some(trimmed.chars().take(160).collect());
+            }
             continue;
         }
         if let Some((alt, _)) = parse_markdown_image_line(trimmed) {
@@ -558,6 +567,9 @@ pub fn extract_preview(body: &str) -> String {
         if !cleaned.is_empty() {
             return cleaned.chars().take(160).collect();
         }
+    }
+    if let Some(code_line) = first_code_line {
+        return code_line;
     }
     if let Some(alt) = first_image_alt {
         if alt.is_empty() {
@@ -617,6 +629,10 @@ mod tests {
             "Image: Vacation photo"
         );
         assert_eq!(extract_preview("![](attachments/abc.png)"), "Image");
+        assert_eq!(
+            extract_preview("```\n\ngh workflow run release.yml\n```"),
+            "gh workflow run release.yml"
+        );
     }
 
     #[test]

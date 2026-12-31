@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Note action & sync toasts:** Single-note pin, archive, unarchive, trash, restore, and remote sync notifications now name the affected note in quotes (truncating long titles cleanly inside quotes with wrapping fallback so the action verb is never clipped), while multi-select actions with 2+ notes keep concise plural counts.
+- **Expanded desktop note cards:** Added body content previews directly inside Expanded desktop shelf cards (1-line truncated preview on cards with tags/tasks; 2–3 lines on untagged cards) while preserving the compact 112px shelf height, and added fenced code-line fallback previews for code-only notes across Desktop and Android.
+- **Flat chronological Archive:** Archiving a pinned note now automatically unpins it, Archive views sort chronologically without a separate Pinned group, and Pin controls are hidden on archived notes across Desktop and Android.
+- **Material 3 Expressive code block previews:** Redesigned Markdown Preview code blocks on Desktop and Android with nested tonal containers, adaptive dynamic color support, tonal language badges, and morphing `Copy → Copied` confirmation pills.
+
+### Fixed
+- **Code block toolbar action:** Clicking **Code block** on Desktop or Android now always inserts or toggles fenced triple-backtick (` ``` `) blocks instead of falling back to single inline backticks on single-line text.
+- **Private Vault lock icon polarity:** Fixed the inverted padlock icon across Desktop Expanded, Desktop Compact, and Android so the vault button shows a closed padlock when locked and an open padlock alongside the auto-lock countdown while unlocked.
+- **Expanded desktop header stability:** Gave `Active` / `Archived` tabs fixed widths (eliminating spring padding/font-weight jitter) and anchored the search bar, multi-select, tag-filter, and pagination chevrons directly after the tabs so none of them shift or resize when switching between Active and Archived.
+
 ## [0.4.1] - 2026-12-29
 
 Bug-fix release addressing Android widget blank-draft list resets, Android text selection scrolling, and open-note reconciliation after remote archive or delete sync.

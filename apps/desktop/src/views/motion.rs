@@ -504,13 +504,13 @@ impl RenderOnce for ExpressiveSearchBar {
 
         if let Some((rest_w, expand_w)) = self.width_range {
             div()
-                .w_full()
+                .max_w_full()
                 .with_spring(
                     expand_spring_id,
                     SpringAnimation::new(SpringConfig::new(560.0, 38.0, 1.0)).to(expanded),
                     move |el, phase| {
                         let p = phase.0.clamp(0.0, 1.04);
-                        el.max_w(px(rest_w + (expand_w - rest_w) * p))
+                        el.w(px(rest_w + (expand_w - rest_w) * p))
                     },
                 )
                 .child(inner)

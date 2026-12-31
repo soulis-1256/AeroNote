@@ -38,16 +38,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Share
+import app.aeronote.ui.icons.Code
 import app.aeronote.ui.icons.ContentCopy
 import app.aeronote.ui.icons.FileDownload
 import app.aeronote.ui.icons.Image as ImageIcon
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -79,6 +80,7 @@ import app.aeronote.ui.theme.LocalOrbitColors
 import app.aeronote.ui.theme.OrbitExtendedColors
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -779,7 +781,7 @@ fun MarkdownPreview(
 
                     is MdBlock.CodeBlock -> {
                         CodeBlockCard(
-                            language = block.language.ifBlank { "code" },
+                            language = block.language,
                             code = block.code,
                             orbit = orbit,
                             onCopy = { onCopyCode(block.code) },
@@ -809,55 +811,126 @@ private fun CodeBlockCard(
     onCopy: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val highlighted = remember(code, orbit) { highlightCodeBlock(code, colors.onSurface, orbit) }
+    val highlighted = remember(code, orbit, colors.onSurface) {
+        highlightCodeBlock(code, colors.onSurface, orbit)
+    }
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_600)
+            copied = false
+        }
+    }
+    val copyCorner by animateDpAsState(
+        targetValue = if (copied) 10.dp else 18.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "codeCopyCorner",
+    )
+    val copyBg by animateColorAsState(
+        targetValue = if (copied) colors.primaryContainer else colors.surfaceContainerHigh,
+        animationSpec = tween(180),
+        label = "codeCopyBg",
+    )
+    val copyFg by animateColorAsState(
+        targetValue = if (copied) colors.onPrimaryContainer else colors.onSurface,
+        animationSpec = tween(180),
+        label = "codeCopyFg",
+    )
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = orbit.codeBg,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainer,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             DisableSelection {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .padding(start = 16.dp, end = 6.dp),
+                        .padding(start = 6.dp, end = 4.dp, top = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = language,
-                        fontFamily = DmMonoFamily,
-                        fontSize = 12.sp,
-                        color = colors.onSurfaceVariant,
-                    )
-                    IconButton(onClick = onCopy) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy code",
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceContainerHigh,
+                        contentColor = colors.onSurfaceVariant,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Code,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = language.trim().ifBlank { "Code" },
+                                fontFamily = DmMonoFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            copied = true
+                            onCopy()
+                        },
+                        shape = RoundedCornerShape(copyCorner),
+                        color = copyBg,
+                        contentColor = copyFg,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = if (copied) "Copied code" else "Copy code",
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (copied) "Copied" else "Copy",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
-            HorizontalDivider(color = colors.outlineVariant)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(15.dp),
+                color = colors.surfaceContainerLowest,
             ) {
-                Text(
-                    text = highlighted,
-                    fontFamily = DmMonoFamily,
-                    fontSize = 13.5.sp,
-                    lineHeight = 22.sp,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = highlighted,
+                        fontFamily = DmMonoFamily,
+                        fontSize = 13.5.sp,
+                        lineHeight = 22.sp,
+                    )
+                }
             }
         }
     }
