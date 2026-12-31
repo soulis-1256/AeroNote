@@ -86,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -863,6 +864,10 @@ private fun OrbitNoteCard(
     val colors = MaterialTheme.colorScheme
     val orbit = LocalOrbitColors.current
     val title = note.title.trim().ifEmpty { "Untitled" }
+    val archivedCard = note.done
+    val cardBg = if (archivedCard) lerp(tileBg, colors.surfaceContainer, 0.64f) else tileBg
+    val titleColor = if (archivedCard) orbit.tileInk.copy(alpha = 0.84f) else orbit.tileInk
+    val previewColor = if (archivedCard) orbit.tileInk.copy(alpha = 0.64f) else orbit.tileInk.copy(alpha = 0.86f)
 
     Surface(
         modifier = modifier
@@ -874,8 +879,12 @@ private fun OrbitNoteCard(
                 onLongClick = onLongClick,
             ),
         shape = RoundedCornerShape(24.dp),
-        color = tileBg,
-        border = if (isSelected) BorderStroke(2.5.dp, colors.primary) else null,
+        color = cardBg,
+        border = when {
+            isSelected -> BorderStroke(2.5.dp, colors.primary)
+            archivedCard -> BorderStroke(1.dp, colors.outlineVariant)
+            else -> null
+        },
     ) {
         Column(
             modifier = Modifier
@@ -891,7 +900,7 @@ private fun OrbitNoteCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = orbit.tileInk,
+                    color = titleColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -929,7 +938,7 @@ private fun OrbitNoteCard(
                 Text(
                     text = note.preview,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = orbit.tileInk.copy(alpha = 0.86f),
+                    color = previewColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )

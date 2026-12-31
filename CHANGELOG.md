@@ -8,10 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-31
+
+UI polish and bug-fix release adding titled note toasts, Expanded desktop card previews, muted chronological Archive views, Material 3 Expressive code block previews, fenced code-block toolbar behavior, fixed Private Vault padlock polarity, and a stationary Expanded header layout.
+
 ### Changed
 - **Note action & sync toasts:** Single-note pin, archive, unarchive, trash, restore, and remote sync notifications now name the affected note in quotes (truncating long titles cleanly inside quotes with wrapping fallback so the action verb is never clipped), while multi-select actions with 2+ notes keep concise plural counts.
 - **Expanded desktop note cards:** Added body content previews directly inside Expanded desktop shelf cards (1-line truncated preview on cards with tags/tasks; 2–3 lines on untagged cards) while preserving the compact 112px shelf height, and added fenced code-line fallback previews for code-only notes across Desktop and Android.
-- **Flat chronological Archive:** Archiving a pinned note now automatically unpins it, Archive views sort chronologically without a separate Pinned group, and Pin controls are hidden on archived notes across Desktop and Android.
+- **Flat chronological Archive & muted cards:** Archiving a pinned note now automatically unpins it, Archive views sort chronologically without a separate Pinned group, Pin controls are hidden on archived notes, and archived cards render with muted desaturated colors and a subtle hairline border across Desktop and Android.
 - **Material 3 Expressive code block previews:** Redesigned Markdown Preview code blocks on Desktop and Android with nested tonal containers, adaptive dynamic color support, tonal language badges, and morphing `Copy → Copied` confirmation pills.
 
 ### Fixed
@@ -42,6 +46,7 @@ Baseline public release of **AeroNote**, a fast, local-first Markdown notes app 
 - **Built-in MCP server:** connect AI assistants via `aeronote mcp --stdio` or loopback HTTP (`127.0.0.1:3737/mcp`), read-only by default with an AI-edited indicator and Private Vault locked off unless explicitly unlocked and granted.
 - **In-app updates:** check GitHub for new stable releases from **Settings → Updates** on Desktop and Android (with optional automatic checks). User-installed Linux builds, Windows ZIP installs, and signed Android builds download, verify (size + SHA-256 over HTTPS), and install updates directly; Linux system packages link straight to GitHub Releases.
 
-[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/soulis-1256/AeroNote/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/soulis-1256/AeroNote/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/soulis-1256/AeroNote/releases/tag/v0.4.0

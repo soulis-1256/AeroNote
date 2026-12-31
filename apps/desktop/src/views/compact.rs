@@ -1167,7 +1167,27 @@ impl CompactView {
         is_selected: bool,
         theme: &OrbitTheme,
     ) -> AnyElement {
-        let tile_bg = theme.tile(note.color_index);
+        let archived_card = note.done;
+        let tile_bg = if archived_card {
+            mix_hsla(theme.tile(note.color_index), theme.panel, 0.64)
+        } else {
+            theme.tile(note.color_index)
+        };
+        let title_ink = if archived_card {
+            theme.ink.opacity(0.84)
+        } else {
+            theme.ink
+        };
+        let meta_ink = if archived_card {
+            theme.muted
+        } else {
+            theme.ink
+        };
+        let preview_ink = if archived_card {
+            theme.ink.opacity(0.66)
+        } else {
+            theme.ink
+        };
         let title_str = if note.title.trim().is_empty() {
             "Untitled".to_owned()
         } else {
@@ -1268,7 +1288,13 @@ impl CompactView {
             .py(px(12.0))
             .bg(tile_bg)
             .border_1()
-            .border_color(if is_selected { theme.accent } else { tile_bg })
+            .border_color(if is_selected {
+                theme.accent
+            } else if archived_card {
+                theme.line
+            } else {
+                tile_bg
+            })
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -1305,7 +1331,7 @@ impl CompactView {
                             .max_h(px(42.0))
                             .overflow_hidden()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.ink)
+                            .text_color(title_ink)
                             .child(title_str),
                     )
                     .child(
@@ -1317,7 +1343,7 @@ impl CompactView {
                             .gap(px(4.5))
                             .text_size(px(11.0))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(theme.ink)
+                            .text_color(meta_ink)
                             .flex_none()
                             .when(note.has_conflict, |el| {
                                 el.child(
@@ -1330,10 +1356,10 @@ impl CompactView {
                                 )
                             })
                             .when(note.agent_written, |el| {
-                                el.child(orbit_icon("mcp", 13.0, theme.ink))
+                                el.child(orbit_icon("mcp", 13.0, meta_ink))
                             })
                             .when(note.kind.is_private(), |el| {
-                                el.child(orbit_icon("lock", 11.5, theme.ink))
+                                el.child(orbit_icon("lock", 11.5, meta_ink))
                             })
                             .child(format_relative_time(note.updated_at)),
                     ),
@@ -1346,7 +1372,7 @@ impl CompactView {
                         .line_height(px(17.5))
                         .max_h(px(35.0))
                         .overflow_hidden()
-                        .text_color(theme.ink)
+                        .text_color(preview_ink)
                         .child(note.preview),
                 )
             })
