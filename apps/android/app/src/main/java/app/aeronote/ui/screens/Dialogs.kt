@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +30,7 @@ import app.aeronote.ui.icons.LinkOff
 import app.aeronote.ui.icons.PhoneAndroid
 import app.aeronote.ui.icons.QrCode2
 import app.aeronote.ui.icons.Sync
+import app.aeronote.ui.icons.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,7 +75,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AeroNoteDialogs(
     state: AeroNoteUiState,
@@ -104,8 +102,6 @@ fun AeroNoteDialogs(
     }
 
     when (dialog) {
-        // Rendered inline as a unified MorphingSplitButton capsule inside NotesHomeScreen.
-        ActiveDialog.NewNoteMenu -> Unit
 
         ActiveDialog.TagFilterSheet -> {
             ModalBottomSheet(
@@ -125,81 +121,39 @@ fun AeroNoteDialogs(
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.onSurface,
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    val allLabel = when {
+                        state.tab == app.aeronote.ui.state.NoteTab.Archive && state.inVault -> "All private archived notes"
+                        state.tab == app.aeronote.ui.state.NoteTab.Archive -> "All archived notes"
+                        state.inVault -> "All private notes"
+                        else -> "All notes"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
                     ) {
-                        val allSelected = state.tagFilter == null
-                        Surface(
-                            onClick = { onSelectTagFilter(null) },
-                            shape = CircleShape,
-                            color = if (allSelected) colors.primary else colors.surfaceContainer,
-                            contentColor = if (allSelected) colors.onPrimary else colors.onSurface,
-                            border = if (allSelected) null else BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .height(38.dp)
-                                    .padding(horizontal = 15.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (allSelected) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp))
-                                val allLabel = when {
-                                    state.tab == app.aeronote.ui.state.NoteTab.Archive && state.inVault -> "All private archived notes"
-                                    state.tab == app.aeronote.ui.state.NoteTab.Archive -> "All archived notes"
-                                    state.inVault -> "All private notes"
-                                    else -> "All notes"
-                                }
-                                Text(allLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            }
+                        MenuGroup(last = state.tags.isEmpty()) {
+                            MenuRow(
+                                text = { Text(allLabel) },
+                                checked = state.tagFilter == null,
+                                onClick = { onSelectTagFilter(null) },
+                            )
                         }
-
-                        state.tags.forEach { tc ->
-                            val selected = state.tagFilter == tc.tag
-                            Surface(
-                                onClick = { onSelectTagFilter(tc.tag) },
-                                shape = CircleShape,
-                                color = if (selected) colors.primary else colors.surfaceContainer,
-                                contentColor = if (selected) colors.onPrimary else colors.onSurface,
-                                border = if (selected) null else BorderStroke(1.dp, colors.outlineVariant),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .padding(start = 13.dp, end = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (selected) colors.onPrimary else orbit.tagDotColor(tc.tag)),
-                                    )
-                                    Text(
-                                        text = "#${tc.tag}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (selected) colors.onPrimary.copy(alpha = 0.22f)
-                                                else colors.surfaceContainerHighest
+                        if (state.tags.isNotEmpty()) {
+                            MenuGroup(first = false) {
+                                state.tags.forEach { tc ->
+                                    val selected = state.tagFilter == tc.tag
+                                    MenuRow(
+                                        text = { Text("#${tc.tag} · ${tc.count}") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (selected) Icons.Rounded.Check else Icons.Rounded.Tag,
+                                                contentDescription = null,
                                             )
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = tc.count.toString(),
-                                            fontFamily = DmMonoFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
-                                        )
-                                    }
+                                        },
+                                        checked = selected,
+                                        onClick = { onSelectTagFilter(tc.tag) },
+                                    )
                                 }
                             }
                         }
@@ -286,51 +240,27 @@ fun AeroNoteDialogs(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.onSurfaceVariant,
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Column(
+                                modifier = Modifier
+                                    .heightIn(max = 300.dp)
+                                    .verticalScroll(rememberScrollState()),
                             ) {
-                                state.tags.forEach { tc ->
-                                    val attached = tc.tag in activeTags
-                                    Surface(
-                                        onClick = {
-                                            if (attached) onRemoveTag(tc.tag) else onAddTag(tc.tag)
-                                        },
-                                        shape = CircleShape,
-                                        color = if (attached) colors.primaryContainer else colors.surfaceContainer,
-                                        contentColor = if (attached) colors.primary else colors.onSurface,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (attached) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant,
-                                        ),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .height(36.dp)
-                                                .padding(horizontal = 13.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            if (attached) {
+                                MenuGroup {
+                                    state.tags.forEach { tc ->
+                                        val attached = tc.tag in activeTags
+                                        MenuRow(
+                                            text = { Text("#${tc.tag}") },
+                                            leadingIcon = {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Check,
+                                                    imageVector = if (attached) Icons.Rounded.Check else Icons.Rounded.Tag,
                                                     contentDescription = null,
-                                                    modifier = Modifier.size(15.dp),
                                                 )
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .clip(CircleShape)
-                                                        .background(orbit.tagDotColor(tc.tag)),
-                                                )
-                                            }
-                                            Text(
-                                                text = "#${tc.tag}",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
+                                            },
+                                            checked = attached,
+                                            onClick = {
+                                                if (attached) onRemoveTag(tc.tag) else onAddTag(tc.tag)
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -372,9 +302,10 @@ fun AeroNoteDialogs(
             )
         }
 
-        ActiveDialog.ConfirmBulkDelete -> {
-            val count = state.bulkSelected.size
-            val heading = if (count == 1) {
+        ActiveDialog.ConfirmBulkDelete, is ActiveDialog.EmptyArchive -> {
+            val archive = dialog as? ActiveDialog.EmptyArchive
+            val count = archive?.ids?.size ?: state.bulkSelected.size
+            val heading = if (archive != null) "Empty archive?" else if (count == 1) {
                 state.bulkSelected.firstOrNull()
                     ?.let { formatDeleteNoteHeading(resolveDeleteTitle(state, it)) }
                     ?: "Delete note?"
@@ -393,7 +324,9 @@ fun AeroNoteDialogs(
                 },
                 text = {
                     Text(
-                        if (count == 1) {
+                        if (archive != null) {
+                            archive.message()
+                        } else if (count == 1) {
                             "This note will be moved to trash and removed from synced devices."
                         } else {
                             "These $count notes will be moved to trash and removed from synced devices."
@@ -409,7 +342,7 @@ fun AeroNoteDialogs(
                             containerColor = colors.error,
                             contentColor = colors.onError,
                         ),
-                    ) { Text("Delete", fontWeight = FontWeight.Bold) }
+                    ) { Text(if (dialog is ActiveDialog.EmptyArchive) "Move to Trash" else "Delete", fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -499,32 +432,13 @@ fun AeroNoteDialogs(
                 shape = RoundedCornerShape(28.dp),
                 title = { Text("Auto-lock") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MenuGroup {
                         listOf(1, 5, 10, 15, 30).forEach { mins ->
-                            val selected = current == mins
-                            Surface(
+                            MenuRow(
+                                text = { Text("$mins min") },
+                                checked = current == mins,
                                 onClick = { onSelectAutoLock(mins) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) colors.primaryContainer else Color.Transparent,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "$mins min",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) colors.primary else colors.onSurface,
-                                    )
-                                    if (selected) {
-                                        Icon(Icons.Rounded.Check, null, tint = colors.primary)
-                                    }
-                                }
-                            }
+                            )
                         }
                     }
                 },

@@ -135,12 +135,31 @@ pub fn handle_direct_action(
     action: &str,
     params: Value,
 ) -> DomainResult<Value> {
-    let target = extract_target(&params);
+    // Distinguish requests for private notes without retaining the request or any note identifier.
+    let requested_private = match action {
+        "list_notes" | "search_notes" => params.get("include_private"),
+        "create_note" => params.get("private"),
+        _ => None,
+    }
+    .and_then(Value::as_bool)
+        == Some(true);
     let result = dispatch_inner(&engine.for_agent(), action, params);
 
-    let (success, outcome) = match &result {
-        Ok(val) => (true, summarize_outcome(action, val)),
-        Err(err) => (false, format!("error: {err}")),
+    // Retain only public response titles. Never store queries, request parameters or raw errors.
+    let target = result
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("note"))
+        .filter(|note| note.get("kind").and_then(Value::as_str) == Some("public_md"))
+        .and_then(|note| note.pointer("/frontmatter/title")?.as_str())
+        .map(|t| t.chars().take(64).collect());
+    let success = result.is_ok();
+    let outcome = match &result {
+        Ok(_) => "ok".to_owned(),
+        Err(DomainError::AccessDenied(_)) if requested_private => {
+            "private_access_denied".to_owned()
+        }
+        Err(err) => domain_error_code(err).to_owned(),
     };
 
     engine.record_mcp_audit(McpAuditEntry {
@@ -500,33 +519,6 @@ fn parse_sort(raw: Option<&str>) -> NoteSort {
         Some("title_asc") => NoteSort::TitleAsc,
         _ => NoteSort::PinnedThenUpdatedDesc,
     }
-}
-
-fn extract_target(params: &Value) -> Option<String> {
-    for key in ["id", "id_or_filename", "conflict_note_id", "title", "query"] {
-        if let Some(s) = params.get(key).and_then(Value::as_str)
-            && !s.is_empty()
-        {
-            return Some(s.chars().take(64).collect());
-        }
-    }
-    None
-}
-
-fn summarize_outcome(action: &str, payload: &Value) -> String {
-    if let Some(count) = payload.get("count").and_then(Value::as_u64) {
-        return format!("{count} results");
-    }
-    if let Some(filename) = payload.get("filename").and_then(Value::as_str) {
-        return filename.to_owned();
-    }
-    if payload.get("deleted").and_then(Value::as_bool) == Some(true) {
-        return "deleted".to_owned();
-    }
-    if payload.get("resolved").and_then(Value::as_bool) == Some(true) {
-        return "resolved".to_owned();
-    }
-    format!("{action} ok")
 }
 
 fn domain_error_code(err: &DomainError) -> &'static str {

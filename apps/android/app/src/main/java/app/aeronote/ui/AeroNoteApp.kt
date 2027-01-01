@@ -16,17 +16,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -46,9 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aeronote.ffi.FfiNote
-import app.aeronote.ui.components.LocalMorphOverlayController
-import app.aeronote.ui.components.MorphOverlayController
-import app.aeronote.ui.components.MorphOverlayLayer
 import app.aeronote.ui.components.rememberOrbitHaptics
 import app.aeronote.ui.screens.LanSyncScreen
 import app.aeronote.ui.screens.AeroNoteDialogs
@@ -65,6 +65,13 @@ import app.aeronote.ui.state.NoteTab
 import app.aeronote.ui.theme.AeroNoteTheme
 
 val LocalSelectionToolbarVisible = compositionLocalOf { false }
+
+private data class ListPositionKey(
+    val inVault: Boolean,
+    val tab: NoteTab,
+    val searchQuery: String,
+    val tagFilter: String?,
+)
 
 @Composable
 fun AeroNoteApp(
@@ -89,7 +96,6 @@ fun AeroNoteApp(
         if (uri != null) exportSnapshot.value?.let { viewModel.saveMarkdown(uri, it) }
         exportSnapshot.value = null
     }
-    val morphOverlay = remember { MorphOverlayController() }
 
     // Block screen capture / scrcpy / recents thumbnails whenever private notes or PIN gate are visible
     val isPrivateVisible = state.inVault || state.trash.any { it.`private` } ||
@@ -125,7 +131,6 @@ fun AeroNoteApp(
         }
 
         CompositionLocalProvider(
-            LocalMorphOverlayController provides morphOverlay,
             LocalSelectionToolbarVisible provides selectionToolbarVisible,
         ) {
             Box(
@@ -134,10 +139,22 @@ fun AeroNoteApp(
                     .background(colors.surface),
             ) {
             if (!state.loading) {
-                // Keep the list and its first visible item key alive while the editor replaces it.
-                val notesListState = key(state.inVault, state.tab, state.searchQuery, state.tagFilter) {
-                    rememberLazyListState()
+                // Retain scroll positions per tab/filter while switching views or opening a note.
+                // Keyed on vault unlock so locking the vault discards private scroll positions.
+                val listPositions = remember(state.vaultStatus.unlocked) {
+                    object : LinkedHashMap<ListPositionKey, LazyListState>(16, 0.75f, true) {
+                        override fun removeEldestEntry(
+                            eldest: MutableMap.MutableEntry<ListPositionKey, LazyListState>,
+                        ) = size > 16
+                    }
                 }
+                val positionKey = ListPositionKey(
+                    inVault = state.inVault,
+                    tab = state.tab,
+                    searchQuery = state.searchQuery,
+                    tagFilter = state.tagFilter,
+                )
+                val notesListState = listPositions.getOrPut(positionKey) { LazyListState() }
                 AnimatedContent(
                     targetState = state.route,
                     transitionSpec = {
@@ -169,13 +186,8 @@ fun AeroNoteApp(
                             onBulkDelete = { haptics.tick(); viewModel.openDialog(ActiveDialog.ConfirmBulkDelete) },
                             onOpenNote = { haptics.tick(); viewModel.openNote(it) },
                             onToggleBulkNote = { if (state.multiMode) haptics.tick(); viewModel.toggleBulkSelect(it) },
-                            onCreateNote = { private, checklist -> haptics.tick(); viewModel.createNote(private, checklist) },
-                            onToggleNewNoteMenu = {
-                                haptics.tick()
-                                if (state.dialog == ActiveDialog.NewNoteMenu) viewModel.closeDialog()
-                                else viewModel.openDialog(ActiveDialog.NewNoteMenu)
-                            },
-                            onDismissNewNoteMenu = viewModel::closeDialog,
+                            onCreateNote = { haptics.tick(); viewModel.createNote(state.inVault, false) },
+                            onEmptyArchive = { haptics.tick(); viewModel.confirmEmptyArchive() },
                         )
 
                         ScreenRoute.Editor -> {
@@ -192,7 +204,7 @@ fun AeroNoteApp(
                             else exitingNote?.let { state.copy(activeNote = it) } ?: state
                             NoteEditorScreen(
                                 state = editorState,
-                                onBack = { haptics.tick(); viewModel.closeEditor() },
+                                onBack = { haptics.tick(); viewModel.onBackPressed() },
                                 onSetMode = { haptics.tick(); viewModel.setEditorMode(it) },
                                 onEdit = viewModel::onNoteEdited,
                                 onToggleChecklist = { haptics.tick(); viewModel.toggleChecklistItem(it) },
@@ -274,8 +286,6 @@ fun AeroNoteApp(
                 }
             }
 
-            // Single-window overlay for MorphingSplitButton (e.g. Sync peer menu)
-            MorphOverlayLayer(morphOverlay)
 
             // Modals, Bottom Sheets & Pickers
             AeroNoteDialogs(
@@ -298,7 +308,7 @@ fun AeroNoteApp(
 
             // Keep the outgoing message and its measured width until the fade finishes.
             AnimatedContent(
-                targetState = state.toastMessage,
+                targetState = state.notice,
                 label = "toast",
                 contentAlignment = Alignment.BottomCenter,
                 transitionSpec = {
@@ -309,21 +319,47 @@ fun AeroNoteApp(
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
                     .padding(bottom = 92.dp, start = 20.dp, end = 20.dp),
-            ) { message ->
-                if (message != null) Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.onSurface,
-                    contentColor = colors.surface,
-                    shadowElevation = 6.dp,
-                ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-                    )
+            ) { notice ->
+                if (notice != null) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.inverseSurface,
+                        contentColor = colors.inverseOnSurface,
+                        shadowElevation = 6.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                start = 16.dp,
+                                end = if (notice.action == null) 16.dp else 6.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = notice.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .padding(vertical = 13.dp),
+                            )
+                            notice.action?.let { action ->
+                                TextButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        viewModel.performNoticeAction(notice)
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        containerColor = colors.inversePrimary,
+                                        contentColor = colors.onPrimaryContainer,
+                                    ),
+                                ) {
+                                    Text(action.label, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             }

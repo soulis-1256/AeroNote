@@ -15,7 +15,7 @@ pub struct InlineConflictVariant {
     pub default_selected: bool,
 }
 
-/// Ordered segment rendered inside the Supercharged Preview conflict resolver.
+/// Ordered segment rendered inside the inline conflict resolver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineConflictSegment {
     /// Unchanged Markdown identical across all devices.
@@ -37,6 +37,8 @@ pub enum InlineConflictSegment {
 pub struct InlineConflictView {
     /// Primary note being resolved.
     pub note_id: NoteId,
+    /// Digest of the primary and exactly the versions reviewed, in display order.
+    pub revision: String,
     /// All conflict copy note IDs folded into this view.
     pub conflict_note_ids: Vec<NoteId>,
     /// Ordered unchanged + conflict segments making up the full note once.
@@ -244,8 +246,14 @@ pub fn build_inline_conflict_view(
         });
     }
 
+    let mut revision = blake3::Hasher::new();
+    for note in std::iter::once(primary).chain(copies.iter().map(|(n, _)| *n)) {
+        revision.update(note.id().to_string().as_bytes());
+        revision.update(&note.content_hash);
+    }
     InlineConflictView {
         note_id: primary.id(),
+        revision: revision.finalize().to_hex().to_string(),
         conflict_note_ids: copies.iter().map(|(n, _)| n.id()).collect(),
         segments,
     }

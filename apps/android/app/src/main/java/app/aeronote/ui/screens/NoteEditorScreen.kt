@@ -98,8 +98,6 @@ import app.aeronote.ui.icons.StrikethroughS
 import app.aeronote.ui.icons.Unarchive
 import app.aeronote.ui.icons.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -133,6 +131,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import app.aeronote.ffi.FfiInlineConflictSegment
 import app.aeronote.ffi.FfiNote
@@ -180,7 +179,7 @@ fun NoteEditorScreen(
     onLoadAttachmentBytes: suspend (String) -> ByteArray? = { null },
 ) {
     val note: FfiNote = state.activeNote ?: return
-    val hasConflict = note.hasConflict || state.conflicts.any { it.originalNoteId == note.id }
+    val hasConflict = state.conflicts.any { it.originalNoteId == note.id }
     val colors = MaterialTheme.colorScheme
     val orbit = LocalOrbitColors.current
     val haptics = rememberOrbitHaptics()
@@ -429,6 +428,21 @@ fun NoteEditorScreen(
         }
     }
 
+    val review = state.inlineConflict
+    if (review != null && review.view.noteId == note.id) {
+        ConflictResolverView(
+            title = note.title.ifBlank { "Untitled" },
+            review = review,
+            onCancel = onCancelResolveConflict,
+            onSave = onSaveResolveConflict,
+            onToggleVariant = { group, variant ->
+                haptics.tick()
+                onToggleConflictVariant(group, variant)
+            },
+        )
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -487,91 +501,99 @@ fun NoteEditorScreen(
                                     .background(orbit.warn),
                             )
                         }
-                        DropdownMenu(
+                        GroupedMenu(
                             expanded = showOverflow,
                             onDismissRequest = { showOverflow = false },
-                            shape = RoundedCornerShape(20.dp),
                         ) {
                             if (hasConflict) {
-                                DropdownMenuItem(
-                                    text = { Text("Resolve conflict", color = orbit.warn, fontWeight = FontWeight.SemiBold) },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = orbit.warn)
-                                    },
-                                    onClick = {
-                                        showOverflow = false
-                                        onEnterResolveConflict()
-                                    },
-                                )
-                                HorizontalDivider()
-                            }
-                            if (!note.done) {
-                                DropdownMenuItem(
-                                    text = { Text(if (note.pinned) "Unpin note" else "Pin note") },
-                                    leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
-                                    onClick = {
-                                        onTogglePin()
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(if (note.done) "Unarchive" else "Archive") },
-                                leadingIcon = {
-                                    Icon(
-                                        if (note.done) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                                        contentDescription = null,
+                                MenuGroup(last = false) {
+                                    MenuRow(
+                                        text = {
+                                            Text("Resolve conflict", color = orbit.warn, fontWeight = FontWeight.SemiBold)
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = orbit.warn)
+                                        },
+                                        onClick = {
+                                            showOverflow = false
+                                            onEnterResolveConflict()
+                                        },
                                     )
-                                },
-                                onClick = {
-                                    showOverflow = false
-                                    onToggleDone()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Copy note") },
-                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                                onClick = {
-                                    showOverflow = false
-                                    onCopyNote()
-                                },
-                            )
-                            if (!note.isPrivate) {
-                                DropdownMenuItem(
-                                    text = { Text("Share text") },
-                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                                    onClick = {
-                                        showOverflow = false
-                                        onShareNote(false)
+                                }
+                            }
+                            MenuGroup(first = !hasConflict, last = false) {
+                                if (!note.done) {
+                                    MenuRow(
+                                        text = { Text(if (note.pinned) "Unpin note" else "Pin note") },
+                                        leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
+                                        onClick = {
+                                            showOverflow = false
+                                            onTogglePin()
+                                        },
+                                    )
+                                }
+                                MenuRow(
+                                    text = { Text(if (note.done) "Unarchive" else "Archive") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (note.done) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                            contentDescription = null,
+                                        )
                                     },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Share Markdown file") },
-                                    leadingIcon = { Icon(Icons.Rounded.Description, null) },
                                     onClick = {
                                         showOverflow = false
-                                        onShareNote(true)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Save as…") },
-                                    leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
-                                    onClick = {
-                                        showOverflow = false
-                                        onSaveNote()
+                                        onToggleDone()
                                     },
                                 )
                             }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Delete note", color = colors.error) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error)
-                                },
-                                onClick = {
-                                    showOverflow = false
-                                    onDeleteNote()
-                                },
-                            )
+                            MenuGroup(first = false, last = false) {
+                                MenuRow(
+                                    text = { Text("Copy note") },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        showOverflow = false
+                                        onCopyNote()
+                                    },
+                                )
+                                if (!note.isPrivate) {
+                                    MenuRow(
+                                        text = { Text("Share text") },
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                        onClick = {
+                                            showOverflow = false
+                                            onShareNote(false)
+                                        },
+                                    )
+                                    MenuRow(
+                                        text = { Text("Share Markdown file") },
+                                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                                        onClick = {
+                                            showOverflow = false
+                                            onShareNote(true)
+                                        },
+                                    )
+                                    MenuRow(
+                                        text = { Text("Save as…") },
+                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
+                                        onClick = {
+                                            showOverflow = false
+                                            onSaveNote()
+                                        },
+                                    )
+                                }
+                            }
+                            MenuGroup(first = false) {
+                                MenuRow(
+                                    text = { Text("Delete note", color = colors.error) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error)
+                                    },
+                                    onClick = {
+                                        showOverflow = false
+                                        onDeleteNote()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -616,14 +638,6 @@ fun NoteEditorScreen(
                             style = MaterialTheme.typography.headlineLarge,
                             color = colors.onSurface,
                         )
-                    } else if (state.editorMode == EditorMode.ResolveConflict) {
-                        SelectionContainer {
-                            Text(
-                                text = titleText.trim().ifEmpty { "Untitled" },
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = colors.onSurface,
-                            )
-                        }
                     } else {
                         Box(modifier = Modifier.fillMaxWidth()) {
                             if (titleText.isEmpty()) {
@@ -708,57 +722,42 @@ fun NoteEditorScreen(
                             wrapInSelectionContainer = false,
                         )
                     } else {
-                        Crossfade(state.editorMode, animationSpec = tween(165), label = "editorBody") { mode ->
-                            if (mode == EditorMode.ResolveConflict && state.inlineConflict != null) {
-                                InlineConflictPreview(
-                                    inline = state.inlineConflict,
-                                    onToggleVariant = { gIdx, vIdx ->
-                                        haptics.tick()
-                                        onToggleConflictVariant(gIdx, vIdx)
-                                    },
-                                    onCopyCode = onCopyCode,
-                                    loadAttachmentBytes = onLoadAttachmentBytes,
-                                    vaultUnlocked = state.vaultStatus.unlocked,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 200.dp),
+                        ) {
+                            if (bodyState.text.isEmpty()) {
+                                Text(
+                                    text = if (note.isPrivate) "Write something private…" else "What’s on your mind?",
+                                    fontFamily = app.aeronote.ui.theme.InterFamily,
+                                    fontSize = 16.sp,
+                                    lineHeight = 25.sp,
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.65f),
                                 )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 200.dp),
-                                ) {
-                                    if (bodyState.text.isEmpty()) {
-                                        Text(
-                                            text = if (note.isPrivate) "Write something private…" else "What’s on your mind?",
-                                            fontFamily = app.aeronote.ui.theme.InterFamily,
-                                            fontSize = 16.sp,
-                                            lineHeight = 25.sp,
-                                            color = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                                        )
-                                    }
-                                    BasicTextField(
-                                        state = bodyState,
-                                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                        inputTransformation = listContinuation,
-                                        lineLimits = TextFieldLineLimits.MultiLine(),
-                                        onTextLayout = { getResult -> layout = getResult() },
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                            fontFamily = app.aeronote.ui.theme.InterFamily,
-                                            fontSize = 16.sp,
-                                            lineHeight = 25.sp,
-                                            color = colors.onSurface,
-                                        ),
-                                        cursorBrush = SolidColor(colors.primary),
-                                        modifier = Modifier
-                                            .bringIntoViewRequester(caret)
-                                            .onGloballyPositioned { coords ->
-                                                bodyTopInWindow = coords.positionInWindow().y
-                                            }
-                                            .onFocusChanged { focused = it.isFocused }
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 200.dp),
-                                    )
-                                }
                             }
+                            BasicTextField(
+                                state = bodyState,
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                inputTransformation = listContinuation,
+                                lineLimits = TextFieldLineLimits.MultiLine(),
+                                onTextLayout = { getResult -> layout = getResult() },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    fontFamily = app.aeronote.ui.theme.InterFamily,
+                                    fontSize = 16.sp,
+                                    lineHeight = 25.sp,
+                                    color = colors.onSurface,
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                modifier = Modifier
+                                    .bringIntoViewRequester(caret)
+                                    .onGloballyPositioned { coords ->
+                                        bodyTopInWindow = coords.positionInWindow().y
+                                    }
+                                    .onFocusChanged { focused = it.isFocused }
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 200.dp),
+                            )
                         }
                     }
                 }
@@ -782,9 +781,9 @@ fun NoteEditorScreen(
                     )
                 }
             }
-        // 3. Bottom-Docked Expressive Formatting Bar OR Resolve Conflict Save / Cancel bar
+        // Formatting tools
         AnimatedVisibility(
-            visible = state.editorMode == EditorMode.Edit || state.editorMode == EditorMode.ResolveConflict,
+            visible = state.editorMode == EditorMode.Edit,
             enter = expandVertically(tween(190), expandFrom = Alignment.Top) + fadeIn(tween(150)),
             exit = shrinkVertically(tween(160), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
         ) {
@@ -794,33 +793,82 @@ fun NoteEditorScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.editorMode == EditorMode.ResolveConflict) {
-                    ResolveConflictBottomBar(
-                        onCancel = onCancelResolveConflict,
-                        onSave = onSaveResolveConflict,
-                    )
-                } else {
-                    ExpressiveEditorFormatBar(
-                        activeFormats = activeFormats,
-                        onFormat = { action ->
-                            val current = TextFieldValue(
-                                text = bodyState.text.toString(),
-                                selection = bodyState.selection,
-                            )
-                            val formatted = applyMarkdownFormat(current, action)
-                            bodyState.edit {
-                                replace(0, length, formatted.text)
-                                selection = formatted.selection
-                            }
-                        },
-                        onAttachImage = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                    )
-                }
+                ExpressiveEditorFormatBar(
+                    activeFormats = activeFormats,
+                    onFormat = { action ->
+                        val current = TextFieldValue(
+                            text = bodyState.text.toString(),
+                            selection = bodyState.selection,
+                        )
+                        val formatted = applyMarkdownFormat(current, action)
+                        bodyState.edit {
+                            replace(0, length, formatted.text)
+                            selection = formatted.selection
+                        }
+                    },
+                    onAttachImage = {
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ConflictResolverView(
+    title: String,
+    review: InlineConflictUiState,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    onToggleVariant: (groupIndex: Int, variantIndex: Int) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.surface)
+            .windowInsetsPadding(
+                WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.navigationBarsIgnoringVisibility),
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircleActionButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Cancel resolution",
+                containerColor = colors.surfaceContainer,
+                contentColor = colors.onSurface,
+                onClick = onCancel,
+            )
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Button(onClick = onSave, enabled = !review.saving) {
+                Text("Save")
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        ) {
+            InlineConflictPreview(
+                inline = review,
+                onToggleVariant = onToggleVariant,
+            )
         }
     }
 }
@@ -882,28 +930,6 @@ private fun EditorModeToggle(
     onSelect: (EditorMode) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val orbit = LocalOrbitColors.current
-    if (mode == EditorMode.ResolveConflict) {
-        Surface(
-            shape = CircleShape,
-            color = if (tintedSurface) colors.surface.copy(alpha = 0.78f) else orbit.warnContainer,
-        ) {
-            Box(
-                modifier = Modifier
-                    .height(44.dp)
-                    .padding(horizontal = 18.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Resolving conflict",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = orbit.warn,
-                )
-            }
-        }
-        return
-    }
     val idleBg = if (tintedSurface) colors.surface.copy(alpha = 0.72f) else colors.surfaceContainer
     val outer = 20.dp
     Row(
@@ -992,9 +1018,6 @@ private fun conflictDeviceColors(deviceIndex: UInt, isDark: Boolean): DeviceConf
 private fun InlineConflictPreview(
     inline: InlineConflictUiState,
     onToggleVariant: (groupIndex: Int, variantIndex: Int) -> Unit,
-    onCopyCode: (String) -> Unit,
-    loadAttachmentBytes: suspend (String) -> ByteArray?,
-    vaultUnlocked: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val orbit = LocalOrbitColors.current
@@ -1006,14 +1029,7 @@ private fun InlineConflictPreview(
             when (segment) {
                 is FfiInlineConflictSegment.Unchanged -> {
                     if (segment.markdown.isNotBlank()) {
-                        MarkdownPreview(
-                            body = segment.markdown,
-                            onToggleChecklist = {},
-                            onCopyCode = onCopyCode,
-                            loadAttachmentBytes = loadAttachmentBytes,
-                            vaultUnlocked = vaultUnlocked,
-                            readOnly = true,
-                        )
+                        Text(segment.markdown, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
                 is FfiInlineConflictSegment.Conflict -> {
@@ -1101,46 +1117,14 @@ private fun InlineConflictPreview(
                                             }
                                         }
                                     }
-                                    MarkdownPreview(
-                                        body = variant.lines.joinToString("\n"),
-                                        onToggleChecklist = {},
-                                        onCopyCode = onCopyCode,
-                                        loadAttachmentBytes = loadAttachmentBytes,
-                                        vaultUnlocked = vaultUnlocked,
-                                        readOnly = true,
-                                    )
+                                    Text(variant.lines.joinToString("\n").ifEmpty { "(Delete this section)" },
+                                        style = MaterialTheme.typography.bodyLarge)
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ResolveConflictBottomBar(
-    onCancel: () -> Unit,
-    onSave: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        FilledTonalButton(
-            onClick = onCancel,
-            shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
-        ) {
-            Text("Cancel", fontWeight = FontWeight.SemiBold)
-        }
-        Button(
-            onClick = onSave,
-            shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-        ) {
-            Text("Save", fontWeight = FontWeight.Bold)
         }
     }
 }

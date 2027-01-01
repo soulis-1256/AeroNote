@@ -7,6 +7,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -15,17 +16,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,11 +37,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,7 +52,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
@@ -58,17 +59,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
-import app.aeronote.ui.icons.Archive
-import app.aeronote.ui.icons.CheckBox
-import app.aeronote.ui.icons.DeleteOutline
-import app.aeronote.ui.icons.Description
-import app.aeronote.ui.icons.LockOpen
-import app.aeronote.ui.icons.PushPin
-import app.aeronote.ui.icons.Schedule
-import app.aeronote.ui.icons.SelectAll
-import app.aeronote.ui.icons.Sync
-import app.aeronote.ui.icons.Tag
-import app.aeronote.ui.icons.Unarchive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +79,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -97,12 +92,19 @@ import androidx.compose.ui.unit.sp
 import app.aeronote.R
 import app.aeronote.ffi.FfiNoteSummary
 import app.aeronote.ffi.FfiSyncState
-import app.aeronote.ui.components.MorphDirection
-import app.aeronote.ui.components.MorphSplitMenuItem
-import app.aeronote.ui.components.MorphingSplitButton
 import app.aeronote.ui.components.OrbitMark
 import app.aeronote.ui.components.rememberOrbitHaptics
-import app.aeronote.ui.state.ActiveDialog
+import app.aeronote.ui.icons.Archive
+import app.aeronote.ui.icons.CheckBox
+import app.aeronote.ui.icons.DeleteOutline
+import app.aeronote.ui.icons.Description
+import app.aeronote.ui.icons.LockOpen
+import app.aeronote.ui.icons.PushPin
+import app.aeronote.ui.icons.Schedule
+import app.aeronote.ui.icons.SelectAll
+import app.aeronote.ui.icons.Sync
+import app.aeronote.ui.icons.Tag
+import app.aeronote.ui.icons.Unarchive
 import app.aeronote.ui.state.AeroNoteUiState
 import app.aeronote.ui.state.NoteTab
 import app.aeronote.ui.state.ScreenRoute
@@ -130,9 +132,8 @@ fun NotesHomeScreen(
     onBulkDelete: () -> Unit,
     onOpenNote: (String) -> Unit,
     onToggleBulkNote: (String) -> Unit,
-    onCreateNote: (private: Boolean, checklist: Boolean) -> Unit,
-    onToggleNewNoteMenu: () -> Unit,
-    onDismissNewNoteMenu: () -> Unit,
+    onCreateNote: () -> Unit,
+    onEmptyArchive: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val orbit = LocalOrbitColors.current
@@ -147,35 +148,46 @@ fun NotesHomeScreen(
     val hasFilter = state.searchQuery.isNotEmpty() || state.tagFilter != null
     val empty = state.notes.isEmpty() && !hasFilter
     val newButton: @Composable (Modifier) -> Unit = { placement ->
-        val menuItems = listOf(
-            MorphSplitMenuItem(
-                icon = Icons.Outlined.CheckBox,
-                label = "New checklist",
-                onClick = { onCreateNote(state.inVault, true) },
-            ),
-            MorphSplitMenuItem(
-                icon = if (state.inVault) Icons.Outlined.Description else Icons.Outlined.Lock,
-                label = if (state.inVault) "New regular note" else "New private note",
-                onClick = { onCreateNote(!state.inVault, false) },
-            ),
+        val inArchive = state.tab == NoteTab.Archive
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val corner by animateDpAsState(
+            targetValue = if (pressed) 12.dp else 22.dp,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "fabCorner",
         )
-        MorphingSplitButton(
-            primaryIcon = Icons.Rounded.Add,
-            primaryLabel = "New note",
-            items = menuItems,
-            expanded = state.dialog == ActiveDialog.NewNoteMenu,
-            onPrimaryClick = { onCreateNote(state.inVault, false) },
-            onToggleMenu = onToggleNewNoteMenu,
-            onDismiss = onDismissNewNoteMenu,
-            direction = MorphDirection.Up,
-            height = 56.dp,
-            toggleContentDescription = if (state.dialog == ActiveDialog.NewNoteMenu) {
-                "Close note types"
-            } else {
-                "More note types"
-            },
-            modifier = placement,
+        val rotation by animateFloatAsState(
+            targetValue = if (pressed) 35f else 0f,
+            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+            label = "fabRotate",
         )
+        Surface(
+            onClick = if (inArchive) onEmptyArchive else onCreateNote,
+            interactionSource = interaction,
+            modifier = placement.heightIn(min = 56.dp),
+            color = if (inArchive) colors.surfaceContainerHigh else colors.primary,
+            contentColor = if (inArchive) colors.error else colors.onPrimary,
+            shape = RoundedCornerShape(corner),
+            shadowElevation = if (pressed) 2.dp else 5.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = if (inArchive) Icons.Rounded.DeleteOutline else Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .rotate(if (inArchive) 0f else rotation),
+                )
+                Text(
+                    text = if (inArchive) "Empty archive" else "New note",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+        }
     }
 
     Box(
@@ -259,31 +271,18 @@ fun NotesHomeScreen(
                         onQueryChange = onSearchChange,
                     )
 
-                    // 3. Shape-morphing Expressive Filter Chips
-                    FilterChipsRow(
-                        activeTab = state.tab,
-                        inVault = state.inVault,
-                        archiveCount = state.archiveCount,
-                        activeTag = state.tagFilter,
-                        multiMode = state.multiMode,
-                        onSelectTab = onSelectTab,
-                        onOpenTagFilter = onOpenTagFilter,
-                        onToggleMulti = onToggleMulti,
-                    )
                 }
-
-                // 4. Grouped Notes Feed (Orbit 5 solid tile colors)
-                AnimatedContent(
-                    targetState = Triple(state.inVault, state.tab, state.notes.isEmpty()),
-                    transitionSpec = {
-                        (fadeIn(tween(200)) togetherWith fadeOut(tween(120))).using(null)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    label = "notesFeedOrEmpty",
-                ) { (targetInVault, targetTab, isEmpty) ->
-                    if (isEmpty) {
+                // Keep Active/Archived navigation visible even in an empty view.
+                FilterChipsRow(
+                    activeTab = state.tab,
+                    activeTag = state.tagFilter,
+                    multiMode = state.multiMode,
+                    onSelectTab = onSelectTab,
+                    onOpenTagFilter = onOpenTagFilter,
+                    onToggleMulti = onToggleMulti,
+                )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (state.notes.isEmpty()) {
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -292,29 +291,16 @@ fun NotesHomeScreen(
                                 hasFilter = hasFilter,
                                 searchQuery = state.searchQuery,
                                 activeTag = state.tagFilter,
-                                inArchive = targetTab == NoteTab.Archive,
-                                inVault = targetInVault,
+                                inArchive = state.tab == NoteTab.Archive,
+                                inVault = state.inVault,
                                 onClearFilters = onClearFilters,
-                                onSwitchToActive = { onSelectTab(NoteTab.Active) },
                                 newButton = { newButton(Modifier) },
                                 modifier = Modifier.weight(1f),
                             )
-                            if (empty && targetTab == NoteTab.Active) {
-                                androidx.compose.material3.TextButton(
-                                    onClick = { onSelectTab(NoteTab.Archive) },
-                                    modifier = Modifier
-                                        .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
-                                        .padding(bottom = 16.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Archive")
-                                }
-                            }
                         }
                     } else {
                         // Animate edits within a list, never carry outgoing cards across tabs or vaults.
-                        key(targetInVault, targetTab) {
+                        key(listState) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
@@ -346,14 +332,10 @@ fun NotesHomeScreen(
                                 }
 
                                 if (others.isNotEmpty()) {
-                                    item(key = "hdr-others") {
+                                    if (pinned.isNotEmpty()) item(key = "hdr-others") {
                                         GroupSectionHeader(
-                                            icon = if (targetTab == NoteTab.Archive) {
-                                                Icons.Rounded.Archive
-                                            } else {
-                                                Icons.Outlined.Schedule
-                                            },
-                                            label = if (targetTab == NoteTab.Archive) "Archived" else "Recent",
+                                            icon = Icons.Outlined.Schedule,
+                                            label = "Recent",
                                             modifier = Modifier.padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
                                         )
                                     }
@@ -379,7 +361,7 @@ fun NotesHomeScreen(
             }
         }
 
-        if (!state.multiMode && state.tab == NoteTab.Active && state.notes.isNotEmpty()) {
+        if (!state.multiMode && state.notes.isNotEmpty() && (state.tab == NoteTab.Active || !hasFilter)) {
             newButton(Modifier.align(Alignment.BottomEnd)
                 .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
                 .padding(end = 20.dp, bottom = 22.dp))
@@ -705,8 +687,6 @@ private fun OrbitSearchBar(
 @Composable
 private fun FilterChipsRow(
     activeTab: NoteTab,
-    inVault: Boolean,
-    archiveCount: Int,
     activeTag: String?,
     multiMode: Boolean,
     onSelectTab: (NoteTab) -> Unit,
@@ -714,40 +694,109 @@ private fun FilterChipsRow(
     onToggleMulti: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val archived = activeTab == NoteTab.Archive
-        ExpressiveFilterChip(
-            label = if (archived) {
-                if (inVault) "Back to private" else "Back to notes"
-            } else {
-                "Archive"
-            },
-            count = archiveCount.takeIf { !archived && it > 0 },
-            selected = false,
-            leadingIcon = if (archived) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Archive,
-            onClick = { onSelectTab(if (archived) NoteTab.Active else NoteTab.Archive) },
-        )
-        ExpressiveFilterChip(
-            label = activeTag?.let { "#$it" } ?: "Tags",
-            selected = activeTag != null,
-            leadingIcon = Icons.Rounded.Tag,
-            trailingIcon = Icons.Rounded.KeyboardArrowDown,
-            onClick = onOpenTagFilter,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        CircleActionButton(
-            icon = Icons.Outlined.SelectAll,
-            contentDescription = "Select notes",
-            containerColor = if (multiMode) colors.primaryContainer else Color.Transparent,
-            contentColor = if (multiMode) colors.primary else colors.onSurfaceVariant,
-            onClick = onToggleMulti,
-        )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fontScale = LocalDensity.current.fontScale
+        val narrow = maxWidth < 345.dp * fontScale
+        val stacked = maxWidth < 245.dp * fontScale
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (stacked) {
+                CollectionTabs(
+                    activeTab = activeTab,
+                    onSelectTab = onSelectTab,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!stacked) {
+                    CollectionTabs(
+                        activeTab = activeTab,
+                        onSelectTab = onSelectTab,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (narrow && !stacked) {
+                    CircleActionButton(
+                        icon = Icons.Rounded.Tag,
+                        contentDescription = activeTag?.let { "Filter by tag, #$it" } ?: "Filter by tag",
+                        containerColor = if (activeTag == null) colors.surfaceContainerHigh else colors.primaryContainer,
+                        contentColor = colors.onSurfaceVariant,
+                        onClick = onOpenTagFilter,
+                    )
+                } else {
+                    ExpressiveFilterChip(
+                        label = activeTag?.let { "#$it" } ?: "Tags",
+                        selected = activeTag != null,
+                        leadingIcon = Icons.Rounded.Tag,
+                        trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                        onClick = onOpenTagFilter,
+                    )
+                }
+                if (stacked) {
+                    Spacer(Modifier.weight(1f))
+                }
+                CircleActionButton(
+                    icon = Icons.Outlined.SelectAll,
+                    contentDescription = "Select notes",
+                    containerColor = if (multiMode) colors.primaryContainer else Color.Transparent,
+                    contentColor = if (multiMode) colors.primary else colors.onSurfaceVariant,
+                    onClick = onToggleMulti,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionTabs(
+    activeTab: NoteTab,
+    onSelectTab: (NoteTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (tab in listOf(NoteTab.Active, NoteTab.Archive)) {
+            val isSelected = tab == activeTab
+            val innerCorner by animateDpAsState(
+                targetValue = if (isSelected) 24.dp else 7.dp,
+                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                label = "tabShape",
+            )
+            val startCorner = if (tab == NoteTab.Active) 24.dp else innerCorner
+            val endCorner = if (tab == NoteTab.Archive) 24.dp else innerCorner
+            val background by animateColorAsState(
+                targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerHigh,
+                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                label = "tabColor",
+            )
+            Surface(
+                onClick = { if (!isSelected) onSelectTab(tab) },
+                modifier = Modifier
+                    .weight(if (tab == NoteTab.Active) 0.88f else 1f)
+                    .heightIn(min = 48.dp)
+                    .semantics { selected = isSelected },
+                shape = RoundedCornerShape(
+                    topStart = startCorner,
+                    topEnd = endCorner,
+                    bottomEnd = endCorner,
+                    bottomStart = startCorner,
+                ),
+                color = background,
+                contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (tab == NoteTab.Active) "Active" else "Archived",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -755,7 +804,6 @@ private fun FilterChipsRow(
 private fun ExpressiveFilterChip(
     label: String,
     selected: Boolean,
-    count: Int? = null,
     leadingIcon: ImageVector? = null,
     trailingIcon: ImageVector? = null,
     onClick: () -> Unit,
@@ -771,7 +819,7 @@ private fun ExpressiveFilterChip(
         onClick = onClick,
         modifier = Modifier
             .height(44.dp)
-            .widthIn(max = 148.dp),
+            .widthIn(max = 108.dp),
         shape = RoundedCornerShape(cornerRadius),
         color = animateColorAsState(
             if (selected) colors.primary else colors.surfaceContainerHigh,
@@ -801,15 +849,6 @@ private fun ExpressiveFilterChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (count != null) {
-                Text(
-                    text = count.toString(),
-                    fontFamily = DmMonoFamily,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (selected) colors.onPrimary.copy(alpha = 0.82f) else colors.onSurfaceVariant.copy(alpha = 0.8f),
-                )
-            }
             if (trailingIcon != null) {
                 Icon(
                     imageVector = trailingIcon,
@@ -1056,7 +1095,6 @@ private fun NotesEmptyState(
     inArchive: Boolean,
     inVault: Boolean,
     onClearFilters: () -> Unit,
-    onSwitchToActive: () -> Unit,
     newButton: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1112,8 +1150,8 @@ private fun NotesEmptyState(
         Spacer(modifier = Modifier.height(4.dp))
         if (!hasFilter && !inArchive) {
             newButton()
-        } else Button(
-            onClick = if (hasFilter) onClearFilters else onSwitchToActive,
+        } else if (hasFilter) Button(
+            onClick = onClearFilters,
             modifier = Modifier.height(44.dp),
             shape = CircleShape,
             contentPadding = PaddingValues(horizontal = 22.dp),
@@ -1122,21 +1160,11 @@ private fun NotesEmptyState(
                 contentColor = colors.onPrimary,
             ),
         ) {
-            if (!hasFilter) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
             Text(
                 text = when {
                     hasQuery && hasTag -> "Clear filters"
                     hasQuery -> "Clear search"
-                    hasTag -> "Clear tag"
-                    inVault -> "Back to private"
-                    else -> "Back to notes"
+                    else -> "Clear tag"
                 },
                 style = MaterialTheme.typography.labelLarge,
             )

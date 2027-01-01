@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+Feature and polish release adding Undo for archive and Trash, Empty archive, unified Active/Archived tabs and grouped menus across Desktop and Android, a dedicated conflict resolver hardened against sync races, seamless desktop layout switching, and a collapsible session timeline for Recent AI activity.
+
+### Added
+- **Undo for archive and Trash:** Undo archiving, unarchiving, or moving notes to Trash directly from the toast notification, for both single notes and bulk actions. Undoing an archive restores any previous pins, while manually unarchiving still leaves notes unpinned.
+- **Empty archive:** Move all archived notes in the current view (regular or private) to Trash in one step after confirmation, with Undo support. Notes with unresolved sync conflicts stay in the archive.
+
+### Changed
+- **Unified Active & Archived tabs:** Compact desktop and Android now share the same **Active** / **Archived** tabs as Expanded. Navigation stays visible even when a list is empty, and section headers only appear when pinned notes need their own group.
+- **Simpler New note and Sync controls:** **New note** directly starts a note in the current view instead of opening a split menu (checklist formatting stays in the editor toolbar and Android widget). Paired device actions (**Device info** and **Unpair**) now sit in a menu beside **Sync**.
+- **Consistent grouped menus and toasts:** Dropdown menus, tag pickers, and toast notifications now use the same grouped style across Desktop and Android.
+- **Focused conflict resolver:** Resolving a sync conflict opens a dedicated screen focused on the note text and version choices; **Back** or **Cancel** returns directly to where you came from.
+- **Recent AI activity timeline:** The AI Assistant page now shows a collapsible session timeline with edit and blocked-request counts, grouping repeated reads into one row while hiding private note titles, search queries, and raw errors.
+
+### Fixed
+- **No menu flash after conflict resolution:** Leaving the conflict resolver on Desktop restores the note immediately without replaying the closing animation of the previous menu.
+- **Stationary Expanded search bar:** The Expanded search field stays fixed in place when focused, while typing, and when clearing a query.
+- **No idle scroll on AI Assistant page:** The AI Assistant page now fits inside the default Expanded window without scrolling while **Recent AI activity** is collapsed.
+- **No Android tab-switch flicker:** Switching between Active and Archived on Android updates the heading and cards together instead of fading incoming cards under the previous heading.
+- **Preserved state across desktop layouts:** Switching between Compact and Expanded keeps the open note, cursor position, multi-selection, and conflict choices intact, and Active and Archived remember separate scroll positions.
+- **Conflict resolver shortcuts:** **Esc** and **Ctrl+E** now work inside conflict resolution even when opened straight from Edit mode.
+- **MCP private conflict access:** Listing and resolving private conflicts over MCP now follows the session private-access toggle when the vault is unlocked.
+- **Conflict resolution races:** Outdated conflict screens can no longer overwrite a newer resolution from another device, unrelated sync events keep your current choices intact, and identical conflict copies clear automatically.
+
 ## [0.4.2] - 2026-12-31
 
 UI polish and bug-fix release adding titled note toasts, Expanded desktop card previews, muted chronological Archive views, Material 3 Expressive code block previews, fenced code-block toolbar behavior, fixed Private Vault padlock polarity, and a stationary Expanded header layout.
@@ -46,7 +71,8 @@ Baseline public release of **AeroNote**, a fast, local-first Markdown notes app 
 - **Built-in MCP server:** connect AI assistants via `aeronote mcp --stdio` or loopback HTTP (`127.0.0.1:3737/mcp`), read-only by default with an AI-edited indicator and Private Vault locked off unless explicitly unlocked and granted.
 - **In-app updates:** check GitHub for new stable releases from **Settings → Updates** on Desktop and Android (with optional automatic checks). User-installed Linux builds, Windows ZIP installs, and signed Android builds download, verify (size + SHA-256 over HTTPS), and install updates directly; Linux system packages link straight to GitHub Releases.
 
-[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/soulis-1256/AeroNote/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/soulis-1256/AeroNote/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/soulis-1256/AeroNote/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/soulis-1256/AeroNote/releases/tag/v0.4.0

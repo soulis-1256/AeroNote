@@ -98,6 +98,7 @@ impl SyncVaultHost for EngineSyncHost {
     }
 
     fn mark_peer_synced(&self, peer_id: &PeerId, synced_at: DateTime<Utc>) -> DomainResult<()> {
+        self.engine.reconcile_conflicts();
         self.engine.mark_peer_last_synced(peer_id, synced_at)
     }
 
@@ -131,6 +132,7 @@ impl SyncVaultHost for EngineSyncHost {
         base_snapshot: Option<Vec<u8>>,
         source_peer: Option<&PeerId>,
     ) -> DomainResult<()> {
+        let _write = self.engine.inner.writes.lock();
         let storage = self.engine.storage();
         match kind {
             NoteKind::PublicMd => {
@@ -180,6 +182,7 @@ impl SyncVaultHost for EngineSyncHost {
         deleted_hash: Option<[u8; 32]>,
         source_peer: Option<&PeerId>,
     ) -> DomainResult<()> {
+        let _write = self.engine.inner.writes.lock();
         let storage = self.engine.storage();
         match kind {
             NoteKind::PublicMd => {

@@ -107,6 +107,7 @@ impl AeroNoteEngine {
 
     /// Restore as a new note so old offline tombstones cannot delete the restored copy.
     pub fn restore_trash(&self, key: &str) -> DomainResult<NoteId> {
+        let _write = self.inner.writes.lock();
         let mut note = self.trashed_note(key)?;
         note.frontmatter.id = NoteId::new_v7();
         note.frontmatter.updated_at = Utc::now();
@@ -118,6 +119,7 @@ impl AeroNoteEngine {
     }
 
     pub fn purge_trash(&self, key: &str) -> DomainResult<()> {
+        let _write = self.inner.writes.lock();
         if key.ends_with(".md.enc") && !self.is_vault_unlocked() {
             return Err(DomainError::VaultLocked);
         }

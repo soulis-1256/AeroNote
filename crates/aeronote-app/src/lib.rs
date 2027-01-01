@@ -4,6 +4,8 @@
 //! Unified `AeroNoteEngine` application facade, broadcast event bus, Private Vault
 //! lifecycle management, and single-instance local IPC for `AeroNote`.
 
+mod actions;
+pub use actions::{ActionReceipt, NoteAction};
 mod autosync;
 mod trash;
 pub use config::WindowPreference;

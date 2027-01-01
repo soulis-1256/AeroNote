@@ -20,6 +20,8 @@ import app.aeronote.data.BiometricVaultHelper
 import app.aeronote.ffi.FfiConflictRecord
 import app.aeronote.ffi.FfiEngineEvent
 import app.aeronote.ffi.FfiException
+import app.aeronote.ffi.FfiNoteAction
+import app.aeronote.ffi.FfiActionResult
 import app.aeronote.ffi.FfiInlineConflictSegment
 import app.aeronote.ffi.FfiInlineConflictView
 import app.aeronote.ffi.FfiLocalDevice
@@ -73,7 +75,14 @@ data class InlineConflictUiState(
     val view: FfiInlineConflictView,
     val selections: List<List<Boolean>>,
     val returnMode: EditorMode,
+    val saving: Boolean = false,
 )
+
+class NoticeAction(val label: String, val perform: () -> Unit)
+
+// Intentionally not a data class: reference identity (===) distinguishes repeated toasts
+// with identical text when scheduling auto-dismissal and action clicks.
+class Notice(val message: String, val action: NoticeAction? = null)
 
 enum class VaultGateMode {
     UnlockOrSetup,
@@ -83,7 +92,17 @@ enum class VaultGateMode {
 }
 
 sealed interface ActiveDialog {
-    data object NewNoteMenu : ActiveDialog
+    data class EmptyArchive(val ids: List<String>, val private: Boolean, val retained: Int) : ActiveDialog {
+        fun message(): String {
+            val noun = if (ids.size == 1) "note" else "notes"
+            val question = "Move ${ids.size} archived $noun to Trash on all synced devices?"
+            return question + when (retained) {
+                0 -> ""
+                1 -> " One note has different versions and will stay here."
+                else -> " $retained notes have different versions and will stay here."
+            }
+        }
+    }
     data object TagFilterSheet : ActiveDialog
     data object AddTag : ActiveDialog
     data class ConfirmDelete(val noteId: String) : ActiveDialog
@@ -148,7 +167,7 @@ data class AeroNoteUiState(
     val biometricHardwareAvailable: Boolean = false,
     val batteryUnrestricted: Boolean = false,
     val dialog: ActiveDialog? = null,
-    val toastMessage: String? = null,
+    val notice: Notice? = null,
 ) {
     // Discard the previous collection immediately, before the next asynchronous query.
     fun switchCollection(private: Boolean) = copy(
@@ -162,6 +181,7 @@ data class AeroNoteUiState(
             switchCollection(false).copy(
                 route = ScreenRoute.Notes,
                 activeNote = null,
+                notice = null,
                 inlineConflict = null,
                 editorMode = if (editorMode == EditorMode.ResolveConflict) EditorMode.Preview else editorMode,
             )
@@ -373,10 +393,9 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                         val updatedId = when (event) {
                             is FfiEngineEvent.NoteUpdated -> event.id
                             is FfiEngineEvent.ExternalChangeReloaded -> event.id
-                            else -> null
                         }
                         val active = _state.value.activeNote
-                        if (updatedId != null && active?.id == updatedId && !hasUnsavedLocalEdits) {
+                        if (active?.id == updatedId && !hasUnsavedLocalEdits) {
                             val refreshed = withContext(Dispatchers.IO) {
                                 runCatching { bridge?.getNote(updatedId) }.getOrNull()
                             }
@@ -454,13 +473,48 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             FfiEngineEvent.VaultUnlocked -> reloadAll()
             is FfiEngineEvent.ConflictDetected,
             is FfiEngineEvent.ConflictResolved,
-            -> reloadSyncAndConflicts()
+            -> { reloadSyncAndConflicts(); reloadNotesAndTags() }
             is FfiEngineEvent.SyncStatusChanged -> {
                 _state.update { cur ->
                     cur.copy(syncState = resolveDisplayedSyncState(cur.syncState, event.status))
                 }
             }
             is FfiEngineEvent.PeerUpdated -> reloadSyncAndConflicts()
+        }
+        if (event !is FfiEngineEvent.SyncStatusChanged) refreshReview()
+    }
+
+    private suspend fun refreshReview() {
+        val b = bridge ?: return
+        val review = _state.value.inlineConflict ?: return
+        if (review.saving) return
+        withContext(Dispatchers.IO) {
+            val current = runCatching { b.inlineConflictView(review.view.noteId) }.getOrNull() ?: return@withContext
+            if (current.revision == review.view.revision) return@withContext
+            val note = runCatching { b.getNote(current.noteId) }.getOrNull() ?: return@withContext
+            val conflicts = runCatching { b.listConflicts() }.getOrNull() ?: return@withContext
+
+            val before = _state.value
+            if (before.inlineConflict?.view !== review.view || before.inlineConflict.saving) return@withContext
+            _state.update { cur ->
+                if (cur.inlineConflict?.view !== review.view || cur.inlineConflict.saving) {
+                    cur
+                } else {
+                    cur.copy(
+                        inlineConflict = null,
+                        editorMode = review.returnMode,
+                        activeNote = note,
+                        editorRevision = cur.editorRevision + 1,
+                        conflicts = conflicts,
+                    )
+                }
+            }
+            val notice = if (current.conflictNoteIds.isEmpty()) {
+                "Conflict resolved on another device"
+            } else {
+                "Note changed. Review the new differences."
+            }
+            showToast(notice)
         }
     }
 
@@ -560,6 +614,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
             val activeNotes = runCatching { b.listNotes(activeFilter) }.getOrDefault(emptyList())
             val doneNotes = runCatching { b.listNotes(doneFilter) }.getOrDefault(emptyList())
             val notes = if (nextTab == NoteTab.Archive) doneNotes else activeNotes
+            val conflicts = runCatching { b.listConflicts() }.getOrNull()
             val tags = runCatching { b.listTags(scope) }.getOrDefault(emptyList())
             val vault = runCatching { b.vaultStatus() }.getOrNull()
             _state.update { cur ->
@@ -577,6 +632,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                         bulkSelected = if (target.clearMulti) emptySet() else cur.bulkSelected,
                         dialog = if (target.closeDialog) null else cur.dialog,
                         notes = notes,
+                        conflicts = conflicts ?: cur.conflicts,
                         activeCount = activeNotes.size,
                         archiveCount = doneNotes.size,
                         tags = tags,
@@ -588,6 +644,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     ) return@update cur
                     cur.copy(
                         notes = notes,
+                        conflicts = conflicts ?: cur.conflicts,
                         activeCount = activeNotes.size,
                         archiveCount = doneNotes.size,
                         tags = tags,
@@ -1456,55 +1513,54 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleDoneActive() {
-        val b = bridge ?: return
         val note = _state.value.activeNote ?: return
-        if (note.id == DRAFT_NOTE_ID) {
-            if (note.title.isBlank() && note.body.isBlank()) {
-                closeEditor()
-                return
-            }
-            val session = activeDraftSession
-            saveJob?.cancel()
-            hasUnsavedLocalEdits = false
-            dirtyNoteId = null
-            activeDraftSession += 1
-            _state.update { it.copy(activeNote = null, route = ScreenRoute.Notes, dialog = null) }
-            viewModelScope.launch(Dispatchers.IO) {
-                notePersistMutex.withLock {
-                    runCatching {
-                        val saved = persistDraftLocked(
-                            b = b,
-                            session = session,
-                            title = note.title,
-                            body = note.body,
-                            tags = note.tags,
-                            pinned = note.pinned,
-                            private = note.isPrivate,
-                        )
-                        b.toggleDone(saved.id)
-                    }.onSuccess { updated ->
-                        reloadNotesAndTags()
-                        scheduleDebouncedAutoSync()
-                        showToast(formatNoteToast(updated.title, if (updated.done) "archived" else "unarchived"))
-                    }
-                }
-            }
+        changeNote(note.id, if (note.done) FfiNoteAction.UNARCHIVE else FfiNoteAction.ARCHIVE)
+    }
+
+    private fun changeNote(id: String, action: FfiNoteAction) {
+        val b = bridge ?: return
+        val state = _state.value
+        val note = state.activeNote?.takeIf { it.id == id }
+        if (id == DRAFT_NOTE_ID && (note == null || note.title.isBlank() && note.body.isBlank())) {
+            closeEditor()
             return
         }
-        locallyClosingNoteId = note.id
+        val session = activeDraftSession
+        locallyClosingNoteId = id
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { b.toggleDone(note.id) }
-                .onSuccess { updated ->
-                    _state.update {
-                        it.copy(activeNote = null, route = ScreenRoute.Notes, dialog = null)
+            try {
+                if (note != null) flushPendingEdits()
+                notePersistMutex.withLock {
+                    if (note != null && id != DRAFT_NOTE_ID && hasUnsavedLocalEdits) {
+                        showToast("Save your changes before continuing")
+                        return@withLock
                     }
-                    reloadNotesAndTags()
-                    scheduleDebouncedAutoSync()
-                    showToast(formatNoteToast(updated.title, if (updated.done) "archived" else "unarchived"))
+                    val actualId = if (id == DRAFT_NOTE_ID) materializedDraftIds[session] ?: run {
+                        showToast("Couldn’t save draft")
+                        return@withLock
+                    } else id
+                    locallyClosingNoteId = actualId
+                    val result = b.applyNoteAction(listOf(actualId), action, note?.isPrivate ?: state.inVault)
+                    if (result.count > 0uL) {
+                        if (id == DRAFT_NOTE_ID && activeDraftSession == session) {
+                            materializedDraftIds.remove(session)
+                            activeDraftSession++
+                            dirtyNoteId = null
+                            hasUnsavedLocalEdits = false
+                        }
+                        _state.update { cur ->
+                            if (cur.activeNote?.id == actualId || (cur.activeNote?.id == id && cur.activeNote === note))
+                                cur.copy(activeNote = null, route = ScreenRoute.Notes, dialog = null)
+                            else cur.copy(dialog = null)
+                        }
+                    }
+                    finishAction(action, result, note?.title?.takeUnless { state.inVault })
                 }
-                .onFailure {
-                    if (locallyClosingNoteId == note.id) locallyClosingNoteId = null
-                }
+            } catch (e: Exception) {
+                showToast("Couldn’t update note: ${e.friendlyMessage()}")
+            } finally {
+                locallyClosingNoteId = null
+            }
         }
     }
 
@@ -1556,57 +1612,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun deleteNote(noteId: String) {
-        if (noteId == DRAFT_NOTE_ID) {
-            val session = activeDraftSession
-            saveJob?.cancel()
-            hasUnsavedLocalEdits = false
-            dirtyNoteId = null
-            activeDraftSession += 1
-            _state.update {
-                it.copy(
-                    activeNote = if (it.activeNote?.id == DRAFT_NOTE_ID) null else it.activeNote,
-                    route = if (it.activeNote?.id == DRAFT_NOTE_ID) ScreenRoute.Notes else it.route,
-                    dialog = null,
-                )
-            }
-            val b = bridge ?: return
-            viewModelScope.launch(Dispatchers.IO) {
-                notePersistMutex.withLock {
-                    val persistedId = materializedDraftIds.remove(session)
-                    if (persistedId != null) {
-                        runCatching { b.deleteNote(persistedId) }
-                        reloadNotesAndTags()
-                        scheduleDebouncedAutoSync()
-                    }
-                }
-            }
-            return
-        }
-        val b = bridge ?: return
-        val noteTitle = _state.value.activeNote?.takeIf { it.id == noteId }?.title
-            ?: _state.value.notes.find { it.id == noteId }?.title
-        locallyClosingNoteId = noteId
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { b.deleteNote(noteId) }
-                .onSuccess {
-                    _state.update {
-                        it.copy(
-                            activeNote = if (it.activeNote?.id == noteId) null else it.activeNote,
-                            route = if (it.activeNote?.id == noteId) ScreenRoute.Notes else it.route,
-                            dialog = null,
-                        )
-                    }
-                    reloadNotesAndTags()
-                    scheduleDebouncedAutoSync()
-                    showToast(formatNoteToast(noteTitle, "moved to trash"))
-                }
-                .onFailure {
-                    if (locallyClosingNoteId == noteId) locallyClosingNoteId = null
-                    showToast("Delete failed: ${it.friendlyMessage()}")
-                }
-        }
-    }
+    fun deleteNote(noteId: String) = changeNote(noteId, FfiNoteAction.TRASH)
 
     fun copyActiveNote() {
         val note = _state.value.activeNote ?: return
@@ -1722,50 +1728,83 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun bulkToggleDone() {
-        val b = bridge ?: return
+        val state = _state.value
+        applyBatch(state.bulkSelected.toList(),
+            if (state.tab == NoteTab.Active) FfiNoteAction.ARCHIVE else FfiNoteAction.UNARCHIVE, state.inVault)
+    }
+
+    fun confirmEmptyArchive() {
         val st = _state.value
-        val selectedIds = st.bulkSelected
-        if (selectedIds.isEmpty()) return
-        val targetDone = st.tab == NoteTab.Active
-        val singleTitle = if (selectedIds.size == 1) {
-            st.notes.find { it.id == selectedIds.first() }?.title
-        } else null
-        viewModelScope.launch(Dispatchers.IO) {
-            selectedIds.forEach { id -> runCatching { b.setDone(id, targetDone) } }
-            _state.update { it.copy(multiMode = false, bulkSelected = emptySet()) }
-            reloadNotesAndTags()
-            scheduleDebouncedAutoSync()
-            val msg = if (selectedIds.size == 1) {
-                formatNoteToast(singleTitle, if (targetDone) "archived" else "unarchived")
-            } else if (targetDone) {
-                "Archived ${selectedIds.size} notes"
-            } else {
-                "Unarchived ${selectedIds.size} notes"
+        if (st.tab == NoteTab.Archive && st.tagFilter == null && st.searchQuery.isEmpty() && st.notes.isNotEmpty()) {
+            val ids = st.notes.filterNot { it.hasConflict }.map { it.id }
+            if (ids.isEmpty()) {
+                showToast("Review the different versions of these notes first")
+                return
             }
-            showToast(msg)
+            openDialog(ActiveDialog.EmptyArchive(ids, st.inVault, st.notes.size - ids.size))
         }
     }
 
     fun bulkDeleteConfirmed() {
-        val b = bridge ?: return
         val st = _state.value
-        val selectedIds = st.bulkSelected
-        if (selectedIds.isEmpty()) return
-        val singleTitle = if (selectedIds.size == 1) {
-            st.notes.find { it.id == selectedIds.first() }?.title
-        } else null
-        viewModelScope.launch(Dispatchers.IO) {
-            selectedIds.forEach { id -> runCatching { b.deleteNote(id) } }
-            _state.update { it.copy(multiMode = false, bulkSelected = emptySet(), dialog = null) }
-            reloadNotesAndTags()
-            scheduleDebouncedAutoSync()
-            val msg = if (selectedIds.size == 1) {
-                formatNoteToast(singleTitle, "moved to trash")
-            } else {
-                "Moved ${selectedIds.size} notes to trash"
+        when (val dialog = st.dialog) {
+            is ActiveDialog.EmptyArchive -> if (dialog.private == st.inVault && st.tab == NoteTab.Archive &&
+                st.tagFilter == null && st.searchQuery.isEmpty()) {
+                applyBatch(dialog.ids, FfiNoteAction.EMPTY_ARCHIVE, dialog.private)
             }
-            showToast(msg)
+            ActiveDialog.ConfirmBulkDelete -> applyBatch(st.bulkSelected.toList(), FfiNoteAction.TRASH, st.inVault)
+            else -> Unit
         }
+    }
+
+    private fun applyBatch(ids: List<String>, action: FfiNoteAction, private: Boolean) {
+        val b = bridge ?: return
+        if (ids.isEmpty()) return
+        val title = if (!private && ids.size == 1) _state.value.notes.find { it.id == ids.first() }?.title else null
+        _state.update { it.copy(multiMode = false, bulkSelected = emptySet(), dialog = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { b.applyNoteAction(ids, action, private) }
+                .onSuccess { finishAction(action, it, title) }
+                .onFailure { showToast("Couldn’t update notes") }
+        }
+    }
+
+    private suspend fun finishAction(action: FfiNoteAction, result: FfiActionResult, title: String?) {
+        val count = result.count.toInt()
+        val noun = if (count == 1) "note" else "notes"
+        val baseMessage = if (count == 1 && title != null) {
+            val verb = when (action) {
+                FfiNoteAction.ARCHIVE -> "archived"
+                FfiNoteAction.UNARCHIVE -> "unarchived"
+                else -> "moved to Trash"
+            }
+            formatNoteToast(title, verb)
+        } else {
+            when (action) {
+                FfiNoteAction.ARCHIVE -> "Archived $count $noun"
+                FfiNoteAction.UNARCHIVE -> "Unarchived $count $noun"
+                else -> "Moved $count $noun to Trash"
+            }
+        }
+        val skippedSuffix = if (result.skipped > 0uL) " · ${result.skipped} skipped" else ""
+        val message = baseMessage + skippedSuffix
+
+        reloadNotesAndTags()
+        scheduleDebouncedAutoSync()
+        val undo = if (count == 0) null else NoticeAction("Undo") {
+            viewModelScope.launch(Dispatchers.IO) {
+                val restored = bridge?.undoNoteAction(result.undo)?.toInt() ?: 0
+                reloadNotesAndTags()
+                scheduleDebouncedAutoSync()
+                val summary = if (restored == count) {
+                    "Undone"
+                } else {
+                    "Restored $restored · ${count - restored} skipped"
+                }
+                showToast(summary)
+            }
+        }
+        postNotice(Notice(message, undo))
     }
 
     // -------------------------------------------------------------------------
@@ -2395,6 +2434,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         if (noteId == DRAFT_NOTE_ID) return
         viewModelScope.launch(Dispatchers.IO) {
             flushPendingEdits()
+            if (hasUnsavedLocalEdits || _state.value.activeNote?.id != noteId) return@launch
             runCatching { b.inlineConflictView(noteId) }
                 .onSuccess { view ->
                     val defaults = view.segments.mapNotNull { seg ->
@@ -2403,7 +2443,13 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                             is FfiInlineConflictSegment.Unchanged -> null
                         }
                     }
+                    if (defaults.isEmpty()) {
+                        reloadNotesAndTags()
+                        showToast("Already resolved")
+                        return@launch
+                    }
                     _state.update { cur ->
+                        if (cur.activeNote?.id != noteId || cur.route != ScreenRoute.Editor || cur.inlineConflict != null) return@update cur
                         val ret = if (cur.editorMode == EditorMode.ResolveConflict) {
                             EditorMode.Preview
                         } else {
@@ -2419,6 +2465,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                             dialog = null,
                         )
                     }
+                    refreshReview()
                 }
                 .onFailure { showToast("Unable to compare conflict: ${it.friendlyMessage()}") }
         }
@@ -2427,6 +2474,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
     fun toggleInlineConflictVariant(groupIndex: Int, variantIndex: Int) {
         _state.update { cur ->
             val inline = cur.inlineConflict ?: return@update cur
+            if (inline.saving) return@update cur
             val updated = inline.selections.mapIndexed { gIdx, group ->
                 if (gIdx != groupIndex) group
                 else group.mapIndexed { vIdx, checked -> if (vIdx == variantIndex) !checked else checked }
@@ -2437,6 +2485,7 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun cancelResolveConflict() {
         _state.update { cur ->
+            if (cur.inlineConflict?.saving == true) return@update cur
             val targetMode = cur.inlineConflict?.returnMode ?: EditorMode.Preview
             cur.copy(
                 inlineConflict = null,
@@ -2447,19 +2496,20 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun saveResolveConflict() {
         val b = bridge ?: return
-        val inline = _state.value.inlineConflict ?: return
+        val state = _state.value
+        val inline = state.inlineConflict ?: return
+        if (inline.saving || !_state.compareAndSet(state, state.copy(inlineConflict = inline.copy(saving = true)))) return
         viewModelScope.launch(Dispatchers.IO) {
             val merged = assembleInlineConflict(inline.view, inline.selections)
-            runCatching { b.resolveNoteConflicts(inline.view.noteId, merged) }
+            runCatching { b.resolveNoteConflicts(inline.view.noteId, inline.view.revision, merged) }
                 .onSuccess { updated ->
-                    hasUnsavedLocalEdits = false
-                    dirtyNoteId = null
                     _state.update {
+                        if (it.inlineConflict?.view !== inline.view) return@update it
                         it.copy(
                             activeNote = updated,
                             editorRevision = it.editorRevision + 1,
                             inlineConflict = null,
-                            editorMode = EditorMode.Preview,
+                            editorMode = inline.returnMode,
                         )
                     }
                     reloadSyncAndConflicts()
@@ -2467,7 +2517,13 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
                     scheduleDebouncedAutoSync()
                     showToast("Conflict resolved")
                 }
-                .onFailure { showToast("Resolve failed: ${it.friendlyMessage()}") }
+                .onFailure { error ->
+                    _state.update { cur ->
+                        if (cur.inlineConflict?.view === inline.view) cur.copy(inlineConflict = inline) else cur
+                    }
+                    refreshReview()
+                    if (_state.value.inlineConflict?.view === inline.view) showToast("Resolve failed: ${error.friendlyMessage()}")
+                }
         }
     }
 
@@ -2678,13 +2734,25 @@ class AeroNoteViewModel(application: Application) : AndroidViewModel(application
         showToast("Copied to clipboard")
     }
 
-    fun showToast(message: String) {
-        toastJob?.cancel()
-        _state.update { it.copy(toastMessage = message) }
-        toastJob = viewModelScope.launch {
-            delay(2_600L)
-            _state.update { if (it.toastMessage == message) it.copy(toastMessage = null) else it }
+    fun showToast(message: String) = postNotice(Notice(message))
+
+    private fun postNotice(notice: Notice) {
+        viewModelScope.launch {
+            if (_state.value.notice?.action != null && notice.action == null) return@launch
+            toastJob?.cancel()
+            _state.update { it.copy(notice = notice) }
+            toastJob = launch {
+                delay(if (notice.action == null) 2_600L else 8_000L)
+                _state.update { if (it.notice === notice) it.copy(notice = null) else it }
+            }
         }
+    }
+
+    fun performNoticeAction(notice: Notice) {
+        if (_state.value.notice !== notice) return
+        toastJob?.cancel()
+        _state.update { it.copy(notice = null) }
+        notice.action?.perform()
     }
 
     private companion object {

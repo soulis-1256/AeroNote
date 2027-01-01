@@ -315,18 +315,21 @@ impl PrivateVaultManager {
         storage: &VaultStorage,
         id: NoteId,
         hlc: Hlc,
-    ) -> DomainResult<bool> {
+    ) -> DomainResult<Option<String>> {
         let mut guard = self
             .session
             .write()
             .map_err(|_| DomainError::StorageFailure("vault lock poisoned".to_owned()))?;
         let session = guard.as_mut().ok_or(DomainError::VaultLocked)?;
         session.last_activity = Instant::now();
-        if session.notes.remove(&id).is_none() {
-            return Ok(false);
+        if !session.notes.contains_key(&id) {
+            return Ok(None);
         }
-        storage.delete_private_ciphertext(id, hlc, None)?;
-        Ok(true)
+        let key = storage.delete_private_ciphertext(id, hlc, None)?;
+        if key.is_some() {
+            session.notes.remove(&id);
+        }
+        Ok(key)
     }
 
     /// Reads a decrypted private note by ID if unlocked.
@@ -569,7 +572,7 @@ fn load_all_private_notes(
     }
 
     // Also decrypt any Private Vault conflict siblings (`private/<orig_id>.conflict.<peer>-<6hex>.md.enc`)
-    // using the original note's UUID as AEAD associated data so they resolve inline in Supercharged Preview.
+    // using the original note's UUID as AEAD associated data so they appear in the conflict resolver.
     let sync_id_by_filename: HashMap<String, NoteId> = storage
         .list_sync_entries()
         .unwrap_or_default()

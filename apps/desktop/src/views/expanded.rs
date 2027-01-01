@@ -2,11 +2,10 @@ use std::rc::Rc;
 
 use aeronote_domain::{Note, NoteSummary};
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity,
-    ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
-    relative,
+    AnyElement, App, Context, CursorStyle, ElementId, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, ScrollHandle, SharedString, SpringPlayback, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::{Editor, EditorState, GutterStyle, Input, InputEvent, InputState};
@@ -18,14 +17,10 @@ use crate::store::{
 };
 use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
-use crate::views::morph_button::{
-    MorphDirection, MorphMenuItem, MorphingSplitButtonSpec, render_anchored_morph_overlay,
-    render_anchored_morph_rest,
-};
 use crate::views::motion::{
     EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, NoteCard,
     OrbitHorizontalScrollbar, SearchBarColors, SmoothHorizontalScroll, SmoothScroll, Transition,
-    TypingMotion, entrance, install_editor_scrollbar, reveal,
+    TypingMotion, install_editor_scrollbar, reveal,
 };
 use crate::views::panels::{
     render_active_dialog, render_mcp_panel, render_settings_panel, render_sync_panel,
@@ -35,14 +30,12 @@ use crate::views::tooltip::{
 };
 use crate::views::{
     ModalInputs, active_formats_for_editor, apply_format_action, bind_editor_context_menu,
-    bind_input_context_menu, clear_preview_selection, create_markdown_editor, empty_notes,
+    bind_input_context_menu, clear_preview_selection, collection_tabs, empty_notes,
     handle_dropped_paths, handle_editor_paste, has_preview_selection, icon_btn_tip,
     icon_btn_tip_side, install_editor_keystroke_interceptor, orbit_icon, orbit_mark,
     pick_and_attach_images, preview_selected_text, px_to_i16, render_bulk_bar,
-    render_editor_tag_chip, render_expanded_collection_tabs, render_inline_conflict_preview,
-    render_markdown_preview, render_mode_toggle, render_resize_handles,
-    render_resolve_conflict_bar, render_selectable_preview_title, render_toast,
-    sync_smooth_caret_theme, update_editor_theme,
+    render_editor_tag_chip, render_markdown_preview, render_mode_toggle, render_resize_handles,
+    render_selectable_preview_title, render_toast, sync_smooth_caret_theme, update_editor_theme,
 };
 use crate::windows::WindowController;
 
@@ -59,6 +52,7 @@ pub struct ExpandedView {
     body_editor: Entity<EditorState>,
     editor_scroll: EditorScrollBridge,
     modal_inputs: ModalInputs,
+    page_entrance: SpringPlayback,
     middle_scroll: Option<MiddleScroll>,
     synced_note_id: Option<aeronote_domain::NoteId>,
     synced_revision: u64,
@@ -70,10 +64,7 @@ pub struct ExpandedView {
     synced_focus_title_nonce: u64,
     synced_dialog_open_nonce: u64,
     synced_dialog_close_nonce: u64,
-    new_note_morph: Transition,
     lock_expand: Transition,
-    shelf_scroll: ScrollHandle,
-    synced_shelf_key: (NoteTab, String, Option<String>, bool),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,21 +133,15 @@ impl ExpandedView {
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let search_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Search notes…");
-            if !initial_search.is_empty() {
-                st.set_value(initial_search.clone(), window, cx);
-            }
-            st
-        });
-        let title_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Untitled");
-            if !initial_title.is_empty() {
-                st.set_value(initial_title, window, cx);
-            }
-            st
-        });
-        let body_editor = create_markdown_editor(dark, &initial_body, window, cx);
+        let (search_input, title_input, body_editor) = super::DocumentInputs::init_or_take(
+            &store,
+            dark,
+            &initial_search,
+            &initial_title,
+            &initial_body,
+            window,
+            cx,
+        );
         let editor_scroll =
             install_editor_scrollbar(&body_editor, "expanded-editor-scrollbar", &store, cx);
         let modal_inputs = ModalInputs::new(&device_name, &store, window, cx);
@@ -231,28 +216,26 @@ impl ExpandedView {
         ));
 
         Self {
-            store,
             focus_handle,
             search_input,
             title_input,
             body_editor,
             editor_scroll,
             modal_inputs,
+            page_entrance: SpringPlayback::Running,
             middle_scroll: None,
             synced_note_id: initial_note_id,
             synced_revision: rev,
             synced_dark: dark,
-            synced_search: initial_search.clone(),
+            synced_search: initial_search,
             synced_search_placeholder: "Search notes…".to_owned(),
             synced_body_private: false,
             synced_device_name: device_name,
             synced_focus_title_nonce: focus_title_nonce,
             synced_dialog_open_nonce: dialog_open_nonce,
             synced_dialog_close_nonce: dialog_close_nonce,
-            new_note_morph: Transition::default(),
             lock_expand: Transition::default(),
-            shelf_scroll: ScrollHandle::new(),
-            synced_shelf_key: (NoteTab::Active, initial_search, None, false),
+            store,
             _subscriptions: subscriptions,
         }
     }
@@ -336,12 +319,6 @@ impl ExpandedView {
             });
         }
 
-        let shelf_key = (tab, search_q.clone(), tag_filter, in_vault);
-        if shelf_key != self.synced_shelf_key {
-            self.synced_shelf_key = shelf_key;
-            self.shelf_scroll = ScrollHandle::new();
-        }
-
         if dark != self.synced_dark {
             self.synced_dark = dark;
             update_editor_theme(&self.body_editor, dark, cx);
@@ -364,11 +341,18 @@ impl ExpandedView {
         if rev != self.synced_revision {
             let switched_note = note_id != self.synced_note_id;
             self.synced_note_id = note_id;
+            if switched_note {
+                self.store
+                    .update(cx, |s, _| s.preview_scroll = ScrollHandle::new());
+            }
             self.synced_revision = rev;
             if switched_note {
                 clear_preview_selection(window, cx);
-                if let Some(idx) = selected_idx {
-                    self.shelf_scroll.scroll_to_item(idx);
+                let state = self.store.read(cx);
+                if state.document_open()
+                    && let Some(idx) = selected_idx
+                {
+                    state.collection_scroll().shelf.scroll_to_item(idx);
                 }
             }
             let (title, body) = title_body.unwrap_or_default();
@@ -477,7 +461,7 @@ impl ExpandedView {
 
         if ctrl {
             match key {
-                "a" if self.store.read(cx).multi_mode
+                "a" if self.store.read(cx).multi_mode()
                     && !self
                         .search_input
                         .read(cx)
@@ -500,8 +484,7 @@ impl ExpandedView {
                     return;
                 }
                 "n" => {
-                    self.store
-                        .update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
+                    self.store.update(cx, |s, cx| s.create_note(s.in_vault, cx));
                     cx.stop_propagation();
                     return;
                 }
@@ -555,7 +538,7 @@ impl ExpandedView {
             self.store.update(cx, |s, cx| {
                 if s.dialog.is_some() {
                     s.close_dialog(cx);
-                } else if s.multi_mode {
+                } else if s.multi_mode() {
                     s.clear_bulk_selection(cx);
                 } else if s.nav != NavDestination::Notes {
                     s.set_nav(NavDestination::Notes, cx);
@@ -568,8 +551,6 @@ impl ExpandedView {
                     s.clear_filters(cx);
                 } else if s.tab == NoteTab::Archive {
                     s.set_tab(NoteTab::Active, cx);
-                } else if s.editor_mode == EditorViewMode::ResolveConflict {
-                    s.cancel_resolve_conflict(cx);
                 } else if s.editor_mode == EditorViewMode::Preview {
                     s.set_editor_mode(EditorViewMode::Edit, cx);
                 }
@@ -858,7 +839,6 @@ impl ExpandedView {
     fn render_notes_shelf(
         &self,
         theme: &OrbitTheme,
-        new_note_spec: &MorphingSplitButtonSpec,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -866,7 +846,7 @@ impl ExpandedView {
         let narrow = window_w < 1020.0;
         let state = self.store.read(cx);
         let tab = state.tab;
-        let multi_mode = state.multi_mode;
+        let multi_mode = state.multi_mode();
         let query_non_empty = !state.search_query.is_empty();
         let active_tag = state.tag_filter.clone();
         let selected_id = state.selected_note_id;
@@ -887,7 +867,8 @@ impl ExpandedView {
             ((inner_w - tile_gap * (visible_cols - 1.0)) / visible_cols).clamp(196.0, 232.0);
         let page_step = (tile_w + tile_gap) * 2.0;
 
-        let max_x = f32::from(self.shelf_scroll.max_offset().x.max(px(0.0)));
+        let shelf_scroll = &state.collection_scroll().shelf;
+        let max_x = f32::from(shelf_scroll.max_offset().x.max(px(0.0)));
         let has_overflow = total_notes > 0 && (max_x > 1.0 || total_notes >= SHELF_VISIBLE_TILES);
         let can_prev = has_overflow;
         let can_next = has_overflow;
@@ -896,11 +877,11 @@ impl ExpandedView {
         let store_multi = self.store.clone();
         let store_tags = self.store.clone();
         let store_clear_tag = self.store.clone();
-        let scroll_prev = self.shelf_scroll.clone();
-        let scroll_next = self.shelf_scroll.clone();
+        let scroll_prev = shelf_scroll.clone();
+        let scroll_next = shelf_scroll.clone();
 
-        // Keep the search bar's position and resting width stable across Active/Archived tabs and
-        // shelf pagination (only scaling with window width or tightening if a narrow tag chip needs room).
+        // Reserve space for both shelf arrows and the collection action. Filtering
+        // can hide either while the user is typing, but must never resize search.
         let header_gap = if narrow { 6.0 } else { 8.0 };
         let header_inner_w = (window_w - 74.0 - shelf_pad_x - 8.0).max(360.0);
         let left_est = if narrow { 312.0 } else { 348.0 };
@@ -915,29 +896,14 @@ impl ExpandedView {
             + 34.0
             + 2.0
             + header_gap * 3.0;
-        let tag_est = if active_tag.is_some() {
-            if narrow { 96.0 } else { 136.0 }
-        } else {
-            34.0
-        };
-        let overflow_est = if has_overflow { 58.0 + header_gap } else { 0.0 };
-        let new_note_est = if tab == NoteTab::Active {
-            146.0 + header_gap
-        } else {
-            0.0
-        };
-        let actual_right_est =
-            34.0 + 4.0 + tag_est + overflow_est + new_note_est + 34.0 + 2.0 + header_gap * 3.0;
-        let stable_avail = (header_inner_w - left_est - stable_right_est - slot_pad_x).max(168.0);
-        let actual_avail = (header_inner_w - left_est - actual_right_est - slot_pad_x).max(168.0);
-        let rest_search_w = (262.0 + (stable_avail - 262.0).max(0.0) * 0.36)
-            .clamp(240.0, 440.0)
-            .min(stable_avail)
-            .min(actual_avail);
-        let expand_search_w = (rest_search_w + 84.0).min(540.0).min(actual_avail);
-        let show_shortcut_hint = !narrow && rest_search_w >= 260.0;
+        let available = (header_inner_w - left_est - stable_right_est - slot_pad_x).max(168.0);
+        let search_w = (262.0 + (available - 262.0).max(0.0) * 0.36)
+            .min(440.0)
+            .min(available);
+        let show_shortcut_hint = !narrow && search_w >= 260.0;
 
         let search_slot: AnyElement = div()
+            .w(px(search_w + slot_pad_x))
             .flex_none()
             .flex()
             .flex_row()
@@ -974,7 +940,6 @@ impl ExpandedView {
                     hint_bg: theme.panel,
                     clear_hover_bg: theme.hover,
                 },
-                width_range: Some((rest_search_w, expand_search_w)),
             })
             .into_any_element();
 
@@ -993,7 +958,7 @@ impl ExpandedView {
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .flex_none()
+                .min_w(px(72.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon_btn_tip(
                     "expanded-multi-btn",
@@ -1023,7 +988,7 @@ impl ExpandedView {
                         .flex_row()
                         .items_center()
                         .gap(px(5.0))
-                        .flex_none()
+                        .min_w_0()
                         .cursor_pointer()
                         .orbit_tooltip("Clear tag filter")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1057,13 +1022,6 @@ impl ExpandedView {
                 .into_any_element()
         };
 
-        let new_note_overlay_active = new_note_spec.open || new_note_spec.time > 0.0;
-        let new_note_btn = render_anchored_morph_rest(
-            new_note_spec,
-            &self.modal_inputs.menus.new_note,
-            new_note_overlay_active,
-        );
-
         let show_centered_search = !state.empty_collection() && !multi_mode;
 
         // Header row (fixed 38px height prevents vertical jump between populated, multi-select,
@@ -1081,17 +1039,21 @@ impl ExpandedView {
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
-            .child(
-                div()
-                    .debug_selector(|| "expanded-brand-title".to_owned())
-                    .font_family(FONT_BRAND)
-                    .text_size(px(if narrow { 26.0 } else { 32.0 }))
-                    .line_height(px(34.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.ink)
-                    .flex_none()
-                    .child("AeroNote"),
-            )
+            // On the narrowest windows the rail still shows the logo. Give the
+            // wordmark's space to the search field and shelf controls.
+            .when(window_w >= 930.0, |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "expanded-brand-title".to_owned())
+                        .font_family(FONT_BRAND)
+                        .text_size(px(if narrow { 26.0 } else { 32.0 }))
+                        .line_height(px(34.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.ink)
+                        .flex_none()
+                        .child("AeroNote"),
+                )
+            })
             .child(
                 div()
                     .ml(px(2.0))
@@ -1099,7 +1061,7 @@ impl ExpandedView {
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .child(render_expanded_collection_tabs(
+                    .child(collection_tabs(
                         &self.store,
                         tab,
                         !all_notes.is_empty(),
@@ -1183,8 +1145,11 @@ impl ExpandedView {
                 )
             })
             .child(div().flex_1().min_w(px(4.0)))
-            .when(!state.empty_collection() && tab == NoteTab::Active, |row| {
-                row.child(new_note_btn)
+            .when(!state.empty_collection(), |row| {
+                row.when_some(
+                    super::collection_action(&self.store, theme, false, cx),
+                    ParentElement::child,
+                )
             })
             .child(div().ml(px(2.0)).child(icon_btn_tip(
                 "expanded-close-btn",
@@ -1201,7 +1166,7 @@ impl ExpandedView {
             )));
 
         let mut tiles_strip = div()
-            .id("expanded-shelf-tiles")
+            .id(("expanded-shelf-tiles", tab as usize))
             .w_full()
             .h(px(112.0))
             .overflow_x_scroll()
@@ -1472,7 +1437,6 @@ impl ExpandedView {
             tiles_strip = tiles_strip.child(tile);
         }
 
-        let shelf_scope_key = (usize::from(state.in_vault) << 1) | (tab as usize);
         div()
             .id("expanded-notes-shelf")
             .debug_selector(|| "expanded-notes-shelf".to_owned())
@@ -1493,20 +1457,12 @@ impl ExpandedView {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(SmoothHorizontalScroll::retained(
-                        tiles_strip,
-                        &self.shelf_scroll,
-                    ))
+                    .child(SmoothHorizontalScroll::retained(tiles_strip, shelf_scroll))
                     .child(OrbitHorizontalScrollbar::new(
                         "expanded-shelf-scrollbar",
-                        &self.shelf_scroll,
+                        shelf_scroll,
                         theme,
-                    ))
-                    .with_animation(
-                        ("expanded-shelf-tab", shelf_scope_key),
-                        entrance(190),
-                        |el, t| el.relative().top(px(6.0 * (1.0 - t))).opacity(t),
-                    ),
+                    )),
             )
             .into_any_element()
     }
@@ -1555,7 +1511,7 @@ impl ExpandedView {
             .flex_row()
             .gap(px(48.0))
             .child(inspector)
-            .child(reveal(note.id().to_string(), canvas))
+            .child(reveal(note.id().to_string(), canvas, self.page_entrance))
             .into_any_element()
     }
 
@@ -1911,14 +1867,7 @@ impl ExpandedView {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let (is_dark, smooth_typing, inline_conflict) = {
-            let s = self.store.read(cx);
-            (
-                s.is_dark(),
-                s.settings.smooth_typing,
-                s.inline_conflict.clone(),
-            )
-        };
+        let smooth_typing = self.store.read(cx).settings.smooth_typing;
         let display_title = if note.frontmatter.title.trim().is_empty() {
             "Untitled".to_owned()
         } else {
@@ -1961,133 +1910,129 @@ impl ExpandedView {
                 ))
         });
 
-        // 2. Bottom Bar (Edit formatting strip OR Resolve Conflict Save/Cancel bar)
-        let format_strip: Option<AnyElement> = if mode == EditorViewMode::ResolveConflict {
-            Some(render_resolve_conflict_bar(&self.store, theme, false))
-        } else {
-            (mode == EditorViewMode::Edit).then(|| {
-                let active_fmt = active_formats_for_editor(&self.body_editor, cx);
-                let select_hi = theme.select;
-                let accent_hi = theme.accent;
-                let mut row = div()
-                    .id("expanded-format-strip")
-                    .debug_selector(|| "expanded-format-strip".to_owned())
-                    .p(px(5.0))
-                    .rounded_full()
-                    .bg(theme.soft)
-                    .border_1()
-                    .border_color(theme.line)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .flex_none();
+        // Formatting strip
+        let format_strip: Option<AnyElement> = (mode == EditorViewMode::Edit).then(|| {
+            let active_fmt = active_formats_for_editor(&self.body_editor, cx);
+            let select_hi = theme.select;
+            let accent_hi = theme.accent;
+            let mut row = div()
+                .id("expanded-format-strip")
+                .debug_selector(|| "expanded-format-strip".to_owned())
+                .p(px(5.0))
+                .rounded_full()
+                .bg(theme.soft)
+                .border_1()
+                .border_color(theme.line)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .flex_none();
 
-                let tools: &[Option<FormatToolSpec>] = &[
-                    Some((FormatAction::H1, None, Some("H1"), "Heading 1")),
-                    Some((FormatAction::H2, None, Some("H2"), "Heading 2")),
+            let tools: &[Option<FormatToolSpec>] = &[
+                Some((FormatAction::H1, None, Some("H1"), "Heading 1")),
+                Some((FormatAction::H2, None, Some("H2"), "Heading 2")),
+                None,
+                Some((FormatAction::Bold, Some("bold"), None, "Bold (Ctrl+B)")),
+                Some((
+                    FormatAction::Italic,
+                    Some("italic"),
                     None,
-                    Some((FormatAction::Bold, Some("bold"), None, "Bold (Ctrl+B)")),
-                    Some((
-                        FormatAction::Italic,
-                        Some("italic"),
-                        None,
-                        "Italic (Ctrl+I)",
-                    )),
-                    Some((FormatAction::Strike, Some("strike"), None, "Strikethrough")),
+                    "Italic (Ctrl+I)",
+                )),
+                Some((FormatAction::Strike, Some("strike"), None, "Strikethrough")),
+                None,
+                Some((FormatAction::Bullet, Some("list"), None, "Bullet list")),
+                Some((
+                    FormatAction::NumberedList,
+                    Some("list-ordered"),
                     None,
-                    Some((FormatAction::Bullet, Some("list"), None, "Bullet list")),
-                    Some((
-                        FormatAction::NumberedList,
-                        Some("list-ordered"),
-                        None,
-                        "Numbered list",
-                    )),
-                    Some((FormatAction::Checklist, Some("tasks"), None, "Checklist")),
-                    Some((FormatAction::CodeBlock, Some("code"), None, "Code block")),
-                    Some((FormatAction::Quote, Some("quote"), None, "Quote")),
-                ];
+                    "Numbered list",
+                )),
+                Some((FormatAction::Checklist, Some("tasks"), None, "Checklist")),
+                Some((FormatAction::CodeBlock, Some("code"), None, "Code block")),
+                Some((FormatAction::Quote, Some("quote"), None, "Quote")),
+            ];
 
-                for (idx, item) in tools.iter().enumerate() {
-                    if let Some((action, icon_name, text_label, tip)) = *item {
-                        let is_on = active_fmt.is_active(action);
-                        let fg = if is_on { accent_hi } else { ink };
-                        let ed = self.body_editor.clone();
-                        let st = self.store.clone();
-                        row = row.child(
-                            div()
-                                .id(("expanded-fmt-btn", idx))
-                                .w(px(32.0))
-                                .h(px(30.0))
-                                .rounded_full()
-                                .when(is_on, |el| el.bg(select_hi))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .font_family(FONT_DISPLAY)
-                                .text_size(px(12.5))
-                                .font_weight(if is_on {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if is_on { accent_hi } else { theme.muted })
-                                .hover(move |s| {
-                                    s.bg(if is_on { select_hi } else { panel })
-                                        .text_color(if is_on { accent_hi } else { ink })
-                                })
-                                .orbit_tooltip_side(TooltipSide::Top, tip)
-                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                })
-                                .on_click(move |_, window, cx| {
-                                    apply_format_action(action, &ed, &st, window, cx);
-                                })
-                                .when_some(icon_name, |el, ic| el.child(orbit_icon(ic, 16.0, fg)))
-                                .when_some(text_label, ParentElement::child),
-                        );
-                    } else {
-                        row = row.child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line));
-                    }
-                }
-                let ed_img = self.body_editor.clone();
-                let st_img = self.store.clone();
-                row = row
-                    .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line))
-                    .child(
+            for (idx, item) in tools.iter().enumerate() {
+                if let Some((action, icon_name, text_label, tip)) = *item {
+                    let is_on = active_fmt.is_active(action);
+                    let fg = if is_on { accent_hi } else { ink };
+                    let ed = self.body_editor.clone();
+                    let st = self.store.clone();
+                    row = row.child(
                         div()
-                            .id("expanded-fmt-btn-image")
+                            .id(("expanded-fmt-btn", idx))
                             .w(px(32.0))
                             .h(px(30.0))
                             .rounded_full()
+                            .when(is_on, |el| el.bg(select_hi))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(panel))
-                            .orbit_tooltip_side(TooltipSide::Top, "Attach image")
+                            .font_family(FONT_DISPLAY)
+                            .text_size(px(12.5))
+                            .font_weight(if is_on {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_on { accent_hi } else { theme.muted })
+                            .hover(move |s| {
+                                s.bg(if is_on { select_hi } else { panel })
+                                    .text_color(if is_on { accent_hi } else { ink })
+                            })
+                            .orbit_tooltip_side(TooltipSide::Top, tip)
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
                             })
                             .on_click(move |_, window, cx| {
-                                pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
+                                apply_format_action(action, &ed, &st, window, cx);
                             })
-                            .child(orbit_icon("image", 16.0, ink)),
+                            .when_some(icon_name, |el, ic| el.child(orbit_icon(ic, 16.0, fg)))
+                            .when_some(text_label, ParentElement::child),
                     );
-                div()
-                    .w_full()
-                    .pt(px(8.0))
-                    .pb(px(10.0))
-                    .flex()
-                    .justify_center()
-                    .flex_none()
-                    .child(row)
-                    .into_any_element()
-            })
-        };
+                } else {
+                    row = row.child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line));
+                }
+            }
+            let ed_img = self.body_editor.clone();
+            let st_img = self.store.clone();
+            row = row
+                .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line))
+                .child(
+                    div()
+                        .id("expanded-fmt-btn-image")
+                        .w(px(32.0))
+                        .h(px(30.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(panel))
+                        .orbit_tooltip_side(TooltipSide::Top, "Attach image")
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
+                        })
+                        .child(orbit_icon("image", 16.0, ink)),
+                );
+            div()
+                .w_full()
+                .pt(px(8.0))
+                .pb(px(10.0))
+                .flex()
+                .justify_center()
+                .flex_none()
+                .child(row)
+                .into_any_element()
+        });
 
         // 3. THE ONLY VERTICAL SCROLL REGION IN THE EDITOR PANE: document body
         let body_viewport: AnyElement = if mode == EditorViewMode::Edit {
@@ -2163,22 +2108,8 @@ impl ExpandedView {
                     theme,
                 ));
 
-            let reading_content = if mode == EditorViewMode::ResolveConflict
-                && let Some(ref conflict_state) = inline_conflict
-            {
-                render_inline_conflict_preview(
-                    note_id,
-                    conflict_state,
-                    theme,
-                    is_dark,
-                    false,
-                    &self.store,
-                    cx,
-                )
-            } else {
-                render_markdown_preview(note_id, &note.body, theme, false, &self.store, cx)
-            };
-
+            let reading_content =
+                render_markdown_preview(note_id, &note.body, theme, false, &self.store, cx);
             let store_preview_ctx = self.store.clone();
             div()
                 .id("expanded-body-scroll")
@@ -2201,7 +2132,9 @@ impl ExpandedView {
                 })
                 .child(preview_title)
                 .child(reading_content)
-                .map(|pane| SmoothScroll::new(pane, theme))
+                .map(|pane| {
+                    SmoothScroll::retained(pane, &self.store.read(cx).preview_scroll, theme)
+                })
                 .into_any_element()
         };
 
@@ -2214,7 +2147,11 @@ impl ExpandedView {
             .flex()
             .flex_col()
             .when_some(edit_title_header, ParentElement::child)
-            .child(reveal(("expanded-mode", mode as usize), body_viewport))
+            .child(reveal(
+                ("expanded-mode", mode as usize),
+                body_viewport,
+                self.page_entrance,
+            ))
             .when_some(format_strip, ParentElement::child)
             .into_any_element()
     }
@@ -2290,6 +2227,13 @@ impl Render for ExpandedView {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inputs_from_store(window, cx);
+        if let Some(resolver) = super::resolver(&self.store, false, window, &self.focus_handle, cx)
+        {
+            self.middle_scroll = None;
+            self.modal_inputs.menus.dismiss_immediately();
+            self.page_entrance = SpringPlayback::Completed;
+            return resolver;
+        }
 
         let (theme, nav, active_dialog, editor_mode, smooth_typing) = {
             let s = self.store.read(cx);
@@ -2310,41 +2254,8 @@ impl Render for ExpandedView {
             window,
             cx,
         );
-        let new_note_open = active_dialog == Some(ActiveDialog::NewNoteMenu);
-        self.modal_inputs
-            .advance_peer_sync(active_dialog.as_ref(), window, cx);
         let state = self.store.read(cx);
         let empty = state.notes.is_empty() && !state.active_is_draft;
-        let show_new = state.tab == NoteTab::Active && (!empty || !state.has_filter());
-        let in_notes_workspace = nav == NavDestination::Notes && show_new;
-        let narrow = window.bounds().size.width < px(1020.0);
-
-        let new_note_time = if in_notes_workspace {
-            self.new_note_morph.advance(new_note_open, 280, window, cx)
-        } else {
-            self.new_note_morph = Transition::default();
-            0.0
-        };
-        let new_note_spec = build_expanded_new_note_spec(
-            &self.store,
-            &theme,
-            narrow && !empty,
-            new_note_open,
-            new_note_time,
-            state.in_vault,
-        );
-        let new_note_overlay = if in_notes_workspace {
-            render_anchored_morph_overlay(
-                &new_note_spec,
-                &self.modal_inputs.menus.new_note,
-                true,
-                22.0,
-                &theme,
-            )
-        } else {
-            None
-        };
-
         let orbit_rail = self.render_orbit_rail(&theme, window, cx);
 
         let workspace: AnyElement = match nav {
@@ -2356,15 +2267,9 @@ impl Render for ExpandedView {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .child(self.render_notes_shelf(&theme, &new_note_spec, window, cx))
+                .child(self.render_notes_shelf(&theme, window, cx))
                 .child(if empty {
-                    let create = show_new.then(|| {
-                        render_anchored_morph_rest(
-                            &new_note_spec,
-                            &self.modal_inputs.menus.new_note,
-                            new_note_overlay.is_some(),
-                        )
-                    });
+                    let create = super::collection_action(&self.store, &theme, false, cx);
                     empty_notes(&self.store, &theme, cx, create)
                 } else {
                     self.render_editor_workspace(&theme, window, cx)
@@ -2402,6 +2307,7 @@ impl Render for ExpandedView {
         }
 
         let tooltip_overlay = render_orbit_tooltip(&theme, active_dialog.is_some(), window, cx);
+        let playback = std::mem::take(&mut self.page_entrance);
 
         div()
             .id("aeronote-expanded-root")
@@ -2430,10 +2336,13 @@ impl Render for ExpandedView {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(reveal(("expanded-page", nav as usize), workspace)),
+                    .child(reveal(("expanded-page", nav as usize), workspace, playback)),
             )
             .children(render_resize_handles())
-            .when_some(new_note_overlay, ParentElement::child)
+            .when_some(
+                render_toast(&self.store, &theme, false, cx),
+                ParentElement::child,
+            )
             .when_some(
                 render_active_dialog(
                     &self.store,
@@ -2445,84 +2354,11 @@ impl Render for ExpandedView {
                 ),
                 ParentElement::child,
             )
-            .when_some(
-                render_toast(&self.store, &theme, false, cx),
-                ParentElement::child,
-            )
             .when_some(self.middle_scroll.as_ref(), |el, scroll| {
                 el.child(scroll.overlay(&theme, cx))
             })
             .when_some(tooltip_overlay, ParentElement::child)
-    }
-}
-
-fn build_expanded_new_note_spec(
-    store: &Entity<AppStore>,
-    theme: &OrbitTheme,
-    narrow: bool,
-    open: bool,
-    time: f32,
-    private: bool,
-) -> MorphingSplitButtonSpec {
-    let st_create = store.clone();
-    let st_toggle = store.clone();
-    let st_dismiss = store.clone();
-    let st_check = store.clone();
-    let st_alt = store.clone();
-
-    MorphingSplitButtonSpec {
-        primary_id: SharedString::from("expanded-new-note-btn"),
-        toggle_id: SharedString::from("expanded-new-note-menu"),
-        primary_icon: "plus",
-        primary_label: (!narrow || open || time > 0.0).then(|| SharedString::from("New note")),
-        primary_tooltip: Some("New note (Ctrl+N)"),
-        height: 36.0,
-        expanded_width: 204.0,
-        direction: MorphDirection::Down,
-        open,
-        time,
-        bg: theme.accent,
-        hover_bg: theme.accent_hover,
-        fg: theme.on_accent,
-        on_primary: Rc::new(move |_, cx| {
-            st_create.update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
-        }),
-        on_toggle: Rc::new(move |_, cx| {
-            if open {
-                st_toggle.update(cx, AppStore::close_dialog);
-            } else {
-                st_toggle.update(cx, |s, cx| s.open_dialog(ActiveDialog::NewNoteMenu, cx));
-            }
-        }),
-        on_dismiss: Rc::new(move |_, cx| {
-            st_dismiss.update(cx, AppStore::close_dialog);
-        }),
-        items: vec![
-            MorphMenuItem {
-                id: SharedString::from("expanded-menu-new-checklist"),
-                icon: "tasks",
-                label: SharedString::from("New checklist"),
-                fg_override: None,
-                hover_override: None,
-                on_click: Rc::new(move |_, cx| {
-                    st_check.update(cx, |s, cx| s.create_note(s.in_vault, true, cx));
-                }),
-            },
-            MorphMenuItem {
-                id: SharedString::from("expanded-menu-new-private"),
-                icon: if private { "file" } else { "lock" },
-                label: SharedString::from(if private {
-                    "New regular note"
-                } else {
-                    "New private note"
-                }),
-                fg_override: None,
-                hover_override: None,
-                on_click: Rc::new(move |_, cx| {
-                    st_alt.update(cx, |s, cx| s.create_note(!private, false, cx));
-                }),
-            },
-        ],
+            .into_any_element()
     }
 }
 

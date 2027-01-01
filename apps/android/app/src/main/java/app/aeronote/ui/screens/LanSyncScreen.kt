@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Info
 import app.aeronote.ui.icons.Computer
@@ -56,9 +57,6 @@ import androidx.compose.ui.unit.sp
 import app.aeronote.ffi.FfiDeviceKind
 import app.aeronote.ffi.FfiPeerInfo
 import app.aeronote.ffi.FfiSyncState
-import app.aeronote.ui.components.MorphDirection
-import app.aeronote.ui.components.MorphSplitMenuItem
-import app.aeronote.ui.components.MorphingSplitButton
 import app.aeronote.ui.components.WavySyncBar
 import app.aeronote.ui.components.rememberOrbitHaptics
 import app.aeronote.ui.state.AeroNoteUiState
@@ -542,38 +540,46 @@ private fun PairedPeerCard(
                 )
             }
 
-            MorphingSplitButton(
-                primaryLabel = "Sync",
-                items = listOf(
-                    MorphSplitMenuItem(
-                        icon = Icons.Outlined.Info,
-                        label = "Device info",
-                        onClick = {
-                            menuExpanded = false
-                            onInfo()
-                        },
-                    ),
-                    MorphSplitMenuItem(
-                        icon = Icons.Rounded.LinkOff,
-                        label = "Unpair",
-                        tint = unpairTint,
-                        onClick = {
-                            menuExpanded = false
-                            onUnpair()
-                        },
-                    ),
-                ),
-                expanded = menuExpanded,
-                onPrimaryClick = onSync,
-                onToggleMenu = { haptics.tick(); menuExpanded = !menuExpanded },
-                onDismiss = { menuExpanded = false },
-                direction = MorphDirection.Down,
-                enabled = !isSyncing,
-                height = 40.dp,
-                containerColor = if (peer.online) colors.primary else colors.surfaceContainerHighest,
-                contentColor = if (peer.online) colors.onPrimary else colors.onSurfaceVariant,
-                toggleContentDescription = "Device options",
-            )
+            FilledTonalButton(onClick = onSync, enabled = !isSyncing) { Text("Sync") }
+            Box {
+                CircleActionButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "Device options",
+                    containerColor = colors.surfaceContainerHigh,
+                    contentColor = colors.onSurfaceVariant,
+                    onClick = {
+                        haptics.tick()
+                        menuExpanded = true
+                    },
+                )
+                GroupedMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    MenuGroup(last = false) {
+                        MenuRow(
+                            text = { Text("Device info") },
+                            leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onInfo()
+                            },
+                        )
+                    }
+                    MenuGroup(first = false) {
+                        MenuRow(
+                            text = { Text("Unpair", color = unpairTint) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = unpairTint)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onUnpair()
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }

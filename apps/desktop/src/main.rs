@@ -282,7 +282,7 @@ fn run_desktop_gui(
         });
         let store_new = store.clone();
         cx.on_action(move |_: &TrayNewNote, cx| {
-            store_new.update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
+            store_new.update(cx, |s, cx| s.create_note(s.in_vault, cx));
             WindowController::show_for_new_note(cx);
         });
         let store_sync = store.clone();
@@ -664,7 +664,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn expanded_search_bar_scales_with_window_and_expands_on_focus(cx: &mut TestAppContext) {
+    fn expanded_search_scales_only_with_window_width(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
         let _note = engine
@@ -713,6 +713,12 @@ mod tests {
         });
         let mut wide_vcx = VisualTestContext::from_window(wide_win.into(), cx);
         wide_vcx.run_until_parked();
+        // Let the page itself finish entering before measuring focus changes.
+        wide_vcx
+            .background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        wide_vcx.update(gpui::Window::simulate_next_frame);
+        wide_vcx.run_until_parked();
         let rest_bounds = wide_vcx
             .debug_bounds("expanded-search-pill")
             .expect("wide resting search bounds");
@@ -721,41 +727,31 @@ mod tests {
             "wide Expanded search bar should grow naturally into open header space: {rest_bounds:?}"
         );
 
+        let tools = wide_vcx.debug_bounds("expanded-shelf-tools");
+        let check_stable = |view: &mut VisualTestContext| {
+            for _ in 0..24 {
+                view.background_executor
+                    .advance_clock(std::time::Duration::from_millis(16));
+                view.update(gpui::Window::simulate_next_frame);
+                view.run_until_parked();
+                assert_eq!(view.debug_bounds("expanded-search-pill"), Some(rest_bounds));
+                assert_eq!(view.debug_bounds("expanded-shelf-tools"), tools);
+            }
+        };
         wide_vcx.simulate_keystrokes("ctrl-k");
-        for _ in 0..40 {
-            wide_vcx
-                .background_executor
-                .advance_clock(std::time::Duration::from_millis(16));
-            wide_vcx.run_until_parked();
-        }
-        let focused_bounds = wide_vcx
-            .debug_bounds("expanded-search-pill")
-            .expect("wide focused search bounds");
-        assert!(
-            focused_bounds.size.width >= rest_bounds.size.width + px(40.0),
-            "focused Expanded search bar should spring-expand: rest={rest_bounds:?}, focused={focused_bounds:?}"
+        check_stable(&mut wide_vcx);
+        wide_vcx.simulate_input("archived");
+        check_stable(&mut wide_vcx);
+        assert_eq!(
+            store.read_with(cx, |s, _| s.search_query.clone()),
+            "archived"
         );
 
-        // Escape while search is focused blurs search without kicking the user out of Archive.
+        // Escape clears and blurs search without leaving Archive.
         wide_vcx.simulate_keystrokes("escape");
-        for _ in 0..40 {
-            wide_vcx
-                .background_executor
-                .advance_clock(std::time::Duration::from_millis(16));
-            wide_vcx.run_until_parked();
-        }
-        assert_eq!(
-            store.read_with(cx, |s, _| s.tab),
-            NoteTab::Archive,
-            "first Escape should blur search without leaving Archive"
-        );
-        let blurred_bounds = wide_vcx
-            .debug_bounds("expanded-search-pill")
-            .expect("blurred search bounds");
-        assert!(
-            blurred_bounds.size.width <= rest_bounds.size.width + px(4.0),
-            "blurring search should spring back to resting width: rest={rest_bounds:?}, blurred={blurred_bounds:?}"
-        );
+        check_stable(&mut wide_vcx);
+        assert!(store.read_with(cx, |s, _| s.search_query.is_empty()));
+        assert_eq!(store.read_with(cx, |s, _| s.tab), NoteTab::Archive);
 
         // Switching from populated Archive to empty Active must not vertically shift the AeroNote header.
         let populated_brand = wide_vcx
@@ -778,29 +774,19 @@ mod tests {
     fn expanded_search_bar_stays_stationary_across_active_and_archived(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine = test_engine(dir.path());
-        for i in 0..5 {
-            engine
-                .create_note(CreateNoteRequest {
-                    title: format!("Active note {i}"),
-                    content: "body".to_owned(),
-                    tags: vec![],
-                    pinned: false,
-                    done: false,
-                    private: false,
-                })
-                .expect("create active note");
-        }
-        for i in 0..5 {
-            engine
-                .create_note(CreateNoteRequest {
-                    title: format!("Archived note {i}"),
-                    content: "body".to_owned(),
-                    tags: vec![],
-                    pinned: false,
-                    done: true,
-                    private: false,
-                })
-                .expect("create archived note");
+        for (collection, done) in [("Active", false), ("Archived", true)] {
+            for i in 0..5 {
+                engine
+                    .create_note(CreateNoteRequest {
+                        title: format!("{collection} note {i}"),
+                        content: "body".to_owned(),
+                        tags: vec![],
+                        pinned: false,
+                        done,
+                        private: false,
+                    })
+                    .expect("create test note");
+            }
         }
 
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -814,7 +800,12 @@ mod tests {
         });
         let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
 
-        for win_w in [EXPANDED_WIDTH, 1600.0] {
+        for win_w in [
+            crate::windows::EXPANDED_MIN_WIDTH,
+            930.0,
+            EXPANDED_WIDTH,
+            1600.0,
+        ] {
             let win = cx.open_window(size(px(win_w), px(EXPANDED_HEIGHT)), |w, cx| {
                 let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
                 Root::new(view, w, cx)
@@ -831,6 +822,18 @@ mod tests {
             let active_chevrons = vcx
                 .debug_bounds("expanded-shelf-chevrons")
                 .expect("active chevrons bounds");
+            assert!(
+                active_tools.size.width >= px(72.)
+                    && active_tools.right() <= active_chevrons.left()
+            );
+            store.update(cx, |s, cx| s.set_search_query("Active note 1".into(), cx));
+            vcx.run_until_parked();
+            assert_eq!(
+                vcx.debug_bounds("expanded-search-pill"),
+                Some(active_bounds)
+            );
+            store.update(cx, |s, cx| s.set_search_query(String::new(), cx));
+            vcx.run_until_parked();
 
             store.update(cx, |s, cx| s.set_tab(NoteTab::Archive, cx));
             // Verify zero mid-spring wobble as well as final settled position.
@@ -1253,7 +1256,7 @@ mod tests {
 
         let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
         store.update(cx, |s, cx| {
-            s.create_note(false, false, cx);
+            s.create_note(false, cx);
             s.save_active_edits(Some("Public".to_owned()), Some("Keep me".to_owned()), cx);
         });
         store.update(cx, AppStore::toggle_vault_lock);
@@ -1356,7 +1359,7 @@ mod tests {
         assert!(engine.verify_vault_pin("5678").expect("verify new pin"));
 
         // Private note copy_active_note MUST NEVER write plaintext files into .aeronote/exports/
-        store.update(cx, |s, cx| s.create_note(true, false, cx));
+        store.update(cx, |s, cx| s.create_note(true, cx));
         store.update(cx, |s, cx| {
             s.save_active_edits(
                 Some("Secret".to_owned()),
@@ -1379,7 +1382,7 @@ mod tests {
         store.update(cx, AppStore::toggle_vault_lock);
         assert!(!store.read_with(cx, |s, _| s.vault_unlocked));
         assert_eq!(store.read_with(cx, |s, _| s.nav), NavDestination::Notes);
-        assert!(!store.read_with(cx, |s, _| s.compact_editing));
+        assert!(!store.read_with(cx, |s, _| s.document_open()));
         assert_eq!(store.read_with(cx, |s, _| s.notes.len()), 1);
         assert!(
             store.read_with(cx, |s, _| s.notes.iter().all(|n| !n.kind.is_private())),
@@ -1401,7 +1404,7 @@ mod tests {
             assert!(s.empty_collection());
             s.set_tab(crate::store::NoteTab::Archive, cx);
             assert_eq!(s.notes.len(), 1);
-            s.create_note(s.in_vault, false, cx);
+            s.create_note(s.in_vault, cx);
             assert!(
                 s.active_note
                     .as_ref()
@@ -1506,7 +1509,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        assert!(!store.read_with(cx, |s, _| s.multi_mode));
+        assert!(!store.read_with(cx, |s, _| s.multi_mode()));
         assert!(store.read_with(cx, |s, _| s.bulk_selected.is_empty()));
         assert!(bulk_dir.join(&n1.filename).exists());
         assert!(bulk_dir.join(&n2.filename).exists());
@@ -1559,7 +1562,7 @@ mod tests {
 
         // 1. Opening a blank new note stays an in-memory draft (never shown in the notes list!)
         //    and leaving without typing discards it cleanly with zero disk writes.
-        store.update(cx, |s, cx| s.create_note(false, false, cx));
+        store.update(cx, |s, cx| s.create_note(false, cx));
         assert!(store.read_with(cx, |s, _| s.active_is_draft));
         assert_eq!(
             store.read_with(cx, |s, _| s.notes.len()),
@@ -1575,7 +1578,7 @@ mod tests {
         );
 
         // 2. First non-empty keystroke materializes the draft in place without bumping note_revision.
-        store.update(cx, |s, cx| s.create_note(false, false, cx));
+        store.update(cx, |s, cx| s.create_note(false, cx));
         let draft_rev = store.read_with(cx, |s, _| s.note_revision);
         store.update(cx, |s, cx| {
             s.save_active_edits(Some("Groceries".to_owned()), Some("1. Milk".to_owned()), cx);
@@ -1591,7 +1594,7 @@ mod tests {
 
         // 3. Live Editor + intercept_keystrokes: Enter continues numbered lists BEFORE gpui-component's Enter binding!
         store.update(cx, |s, cx| {
-            s.create_note(false, false, cx);
+            s.create_note(false, cx);
             s.save_active_edits(Some("Steps".to_owned()), Some("1. First".to_owned()), cx);
         });
 
@@ -1782,17 +1785,14 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
-        let mut compact_view = None;
         let handle = cx.open_window(size(px(396.), px(550.)), |window, cx| {
             let v = cx.new(|cx| CompactView::new(store.clone(), window, cx));
-            compact_view = Some(v.clone());
             Root::new(v, window, cx)
         });
-        let compact = compact_view.expect("compact view");
         let mut view = VisualTestContext::from_window(handle.into(), cx);
         view.run_until_parked();
 
-        let scroll = compact.read_with(&view, |v, _| v.list_scroll_for_test());
+        let scroll = store.read_with(&view, |s, _| s.collection_scroll().list.clone());
         assert!(scroll.max_offset().y > px(0.), "list should overflow");
 
         // 1. Custom scrollbar track click and drag back to top.
@@ -1864,7 +1864,7 @@ mod tests {
         tick(&mut view);
         assert!(view.debug_bounds("middle-scroll-anchor").is_none());
         assert!(
-            !store.read_with(&view, |s, _| s.compact_editing),
+            !store.read_with(&view, |s, _| s.document_open()),
             "stop click must not activate underlying note card"
         );
 
@@ -2110,7 +2110,7 @@ mod tests {
             s.handle_note_card_click(ordered[0], true, false, false, cx);
         });
         store.read_with(cx, |s, _| {
-            assert!(s.multi_mode);
+            assert!(s.multi_mode());
             assert_eq!(s.bulk_selected.len(), 1);
             assert!(s.bulk_selected.contains(&ordered[0]));
         });
@@ -2134,7 +2134,7 @@ mod tests {
             s.handle_note_card_click(ordered[2], true, false, false, cx);
         });
         store.read_with(cx, |s, _| {
-            assert!(!s.multi_mode);
+            assert!(!s.multi_mode());
             assert!(s.bulk_selected.is_empty());
         });
 
@@ -2253,7 +2253,7 @@ mod tests {
             );
         });
         store.read_with(cx, |s, _| {
-            assert!(!s.compact_editing);
+            assert!(!s.document_open());
             assert!(s.selected_note_id.is_none());
             assert!(s.active_note.is_none());
             assert_eq!(s.notes.len(), 0);
@@ -2309,5 +2309,574 @@ mod tests {
             ),
             "\"Quarterly infrastru…\" moved to Archive"
         );
+    }
+
+    fn conflicting_notes(
+        engine: &AeroNoteEngine,
+    ) -> (aeronote_domain::Note, aeronote_domain::Note) {
+        use aeronote_domain::{Frontmatter, NoteKind, NoteRepository};
+        let orig = engine
+            .create_note(CreateNoteRequest {
+                title: "Roadmap".into(),
+                content: "Thursday".into(),
+                tags: vec![],
+                private: false,
+                done: false,
+                pinned: false,
+            })
+            .expect("test fixture");
+        let mut fm = Frontmatter::new("Roadmap", vec![], chrono::Utc::now());
+        fm.conflict_of = Some(orig.id());
+        let mut sibling = aeronote_domain::Note {
+            frontmatter: fm,
+            body: "Friday".into(),
+            filename: "roadmap (conflict Orion-2026-12-13).md".into(),
+            kind: NoteKind::PublicMd,
+            content_hash: [0; 32],
+        };
+        engine
+            .storage()
+            .save_public(&mut sibling, engine.next_hlc())
+            .expect("test fixture");
+        (orig, sibling)
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn closing_resolver_never_replays_the_note_menu(cx: &mut TestAppContext) {
+        use crate::store::ActiveDialog;
+        let dir = tempfile::tempdir().expect("vault");
+        let engine = test_engine(dir.path());
+        let (orig, _) = conflicting_notes(&engine);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        for compact in [false, true] {
+            store.update(cx, |s, cx| {
+                s.set_window_is_compact(compact);
+                s.select_note(orig.id(), compact, cx);
+                s.set_editor_mode(EditorViewMode::Preview, cx);
+            });
+            let window = if compact {
+                cx.open_window(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)), |w, cx| {
+                    let view = cx.new(|cx| CompactView::new(store.clone(), w, cx));
+                    Root::new(view, w, cx)
+                })
+            } else {
+                cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+                    let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+                    Root::new(view, w, cx)
+                })
+            };
+            let mut view = VisualTestContext::from_window(window.into(), cx);
+            view.run_until_parked();
+            // Start fully open, then allow the close animation. A hidden menu
+            // must not survive the resolver even on the first frame back.
+            cx.update(|cx| cx.set_reduce_motion(true));
+            store.update(cx, |s, cx| {
+                s.open_dialog(ActiveDialog::NoteMoreMenu(orig.id()), cx);
+            });
+            view.run_until_parked();
+            assert!(view.debug_bounds("dropdown-backdrop").is_some());
+            cx.update(|cx| cx.set_reduce_motion(false));
+            store.update(cx, |s, cx| s.enter_resolve_conflict(orig.id(), cx));
+            view.run_until_parked();
+            assert!(store.read_with(cx, |s, _| s.inline_conflict.is_some()));
+            assert!(view.debug_bounds("dropdown-backdrop").is_none());
+            store.update(cx, AppStore::cancel_resolve_conflict);
+            view.run_until_parked();
+            assert!(view.debug_bounds("dropdown-backdrop").is_none());
+            assert_eq!(
+                store.read_with(cx, |s, _| s.editor_mode),
+                EditorViewMode::Preview
+            );
+            let _ = window.update(cx, |_, w, _| w.remove_window());
+        }
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn escape_from_resolver_restores_focused_edit_and_caret(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("vault");
+        let engine = test_engine(dir.path());
+        let (orig, _) = conflicting_notes(&engine);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(false, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.select_note(orig.id(), false, cx);
+            s.set_editor_mode(EditorViewMode::Edit, cx);
+        });
+        let expanded = cx.add_window(|w, cx| ExpandedView::new(store.clone(), w, cx));
+        let editor = expanded
+            .update(cx, |view, w, cx| {
+                view.focus_body_for_test(3, w, cx);
+                view.editor_for_test()
+            })
+            .expect("editor");
+        cx.run_until_parked();
+        store.update(cx, |s, cx| s.enter_resolve_conflict(orig.id(), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(expanded.into(), "escape");
+        cx.run_until_parked();
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.editor_mode, EditorViewMode::Edit);
+            assert!(s.document_open() && s.inline_conflict.is_none());
+            assert!(s.note_has_conflict(orig.id()));
+        });
+        assert_eq!(editor.read_with(cx, |ed, _| ed.selected_range()), 3..3);
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn public_resolver_survives_layout_and_peer_refresh(cx: &mut TestAppContext) {
+        use aeronote_domain::EngineEvent;
+        let dir = tempfile::tempdir().expect("vault");
+        let engine = test_engine(dir.path());
+        let (orig, sibling) = conflicting_notes(&engine);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test fixture");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(false, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.select_note(orig.id(), false, cx);
+            s.enter_resolve_conflict(orig.id(), cx);
+            assert_eq!(s.editor_mode, EditorViewMode::ResolveConflict);
+            assert_eq!(
+                s.inline_conflict
+                    .as_ref()
+                    .expect("test fixture")
+                    .selections
+                    .len(),
+                1
+            );
+            s.set_window_is_compact(true);
+        });
+        let handle = cx.open_window(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| CompactView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut ctx = VisualTestContext::from_window(handle.into(), cx);
+        ctx.run_until_parked();
+        assert!(ctx.debug_bounds("compact-feed").is_none());
+        store.update(&mut ctx, |s, cx| {
+            assert!(s.document_open());
+            s.toggle_inline_conflict_variant(0, 0, cx);
+            let choices = s
+                .inline_conflict
+                .as_ref()
+                .expect("review")
+                .selections
+                .clone();
+            s.handle_async_event(
+                AsyncUiEvent::EngineEventReceived(EngineEvent::PeerUpdated {
+                    peer: aeronote_domain::PeerInfo {
+                        id: aeronote_domain::PeerId::new("other").expect("test fixture"),
+                        name: "Other".into(),
+                        device_kind: DeviceKind::Mobile,
+                        paired: true,
+                        online: true,
+                        local_ip: None,
+                        paired_at: None,
+                        last_synced_at: Some(chrono::Utc::now()),
+                    },
+                }),
+                cx,
+            );
+            assert_eq!(s.editor_mode, EditorViewMode::ResolveConflict);
+            assert_eq!(
+                s.inline_conflict.as_ref().expect("review").selections,
+                choices
+            );
+            let revision = s
+                .inline_conflict
+                .as_ref()
+                .expect("review")
+                .view
+                .revision
+                .clone();
+            engine
+                .resolve_note_conflicts(orig.id(), &revision, "Resolved".to_owned())
+                .expect("remote save");
+            s.handle_async_event(
+                AsyncUiEvent::EngineEventReceived(EngineEvent::ConflictResolved {
+                    conflict_note_id: sibling.id(),
+                }),
+                cx,
+            );
+            assert!(s.inline_conflict.is_none() && s.document_open());
+            assert!(!s.note_has_conflict(orig.id()));
+        });
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn multi_selection_and_scroll_follow_the_current_collection(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("vault");
+        let engine = test_engine(dir.path());
+        for i in 0..24 {
+            engine
+                .create_note(CreateNoteRequest {
+                    title: format!("Item {i}"),
+                    content: "Body".into(),
+                    tags: vec!["tag".into()],
+                    private: false,
+                    done: i >= 12,
+                    pinned: false,
+                })
+                .expect("note");
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        let id = store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.select_note(s.notes[0].id, false, cx);
+            let id = s.notes[1].id;
+            s.toggle_multi_mode(cx);
+            s.handle_note_card_click(id, false, false, false, cx);
+            s.set_window_is_compact(true);
+            id
+        });
+        let handle = cx.open_window(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| CompactView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.run_until_parked();
+        assert!(view.debug_bounds("compact-feed").is_some());
+        store.update(&mut view, |s, cx| {
+            assert!(s.multi_mode() && s.bulk_selected.contains(&id));
+            assert!(!s.document_open());
+            s.clear_bulk_selection(cx);
+        });
+        view.run_until_parked();
+        let scroll = |view: &mut VisualTestContext, amount: f32| {
+            let bounds = view.debug_bounds("compact-list-scroll").expect("list");
+            view.simulate_event(gpui::ScrollEvent {
+                position: bounds.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-amount))),
+                ..Default::default()
+            });
+            view.run_until_parked();
+        };
+        let offset = |view: &VisualTestContext| {
+            store.read_with(view, |s, _| s.collection_scroll().list.offset().y)
+        };
+        scroll(&mut view, 320.);
+        let active = offset(&view);
+        assert!(active < px(-200.));
+        store.update(&mut view, |s, cx| s.set_tab(NoteTab::Archive, cx));
+        view.run_until_parked();
+        assert_eq!(offset(&view), px(0.));
+        scroll(&mut view, 480.);
+        let archive = offset(&view);
+        assert!(archive < active);
+        store.update(&mut view, |s, cx| s.set_tag_filter(Some("tag".into()), cx));
+        view.run_until_parked();
+        assert_eq!(offset(&view), px(0.));
+        store.update(&mut view, AppStore::clear_filters);
+        view.run_until_parked();
+        assert_eq!(offset(&view), archive);
+        for (tab, expected) in [(NoteTab::Active, active), (NoteTab::Archive, archive)] {
+            store.update(&mut view, |s, cx| s.set_tab(tab, cx));
+            view.run_until_parked();
+            assert_eq!(offset(&view), expected);
+        }
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn empty_archive_keeps_new_arrivals_and_undo_survives_sync(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("vault");
+        let engine = test_engine(dir.path());
+        let archive = |title: &str| {
+            engine
+                .create_note(CreateNoteRequest {
+                    title: title.into(),
+                    content: "Text".into(),
+                    tags: vec![],
+                    private: false,
+                    done: true,
+                    pinned: false,
+                })
+                .expect("archived note")
+                .id()
+        };
+        let first = archive("First");
+        let moved = archive("Unarchived on phone");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.set_tab(NoteTab::Archive, cx);
+            s.set_search_query("First".into(), cx);
+            s.confirm_empty_archive(cx);
+            assert!(s.dialog.is_none());
+            s.clear_filters(cx);
+            s.confirm_empty_archive(cx);
+            let new = archive("New arrival");
+            engine.toggle_done(moved).expect("remote change");
+            s.empty_archive(cx);
+            assert!(engine.get_note(first).is_err());
+            assert!(engine.get_note(new).expect("new").frontmatter.done);
+            assert!(!engine.get_note(moved).expect("moved").frontmatter.done);
+            s.handle_async_event(AsyncUiEvent::Toast("Synced".into()), cx);
+            s.undo_last_action(cx);
+            assert_eq!(s.notes.len(), 2);
+            assert!(s.notes.iter().any(|n| n.title == "First" && n.id != first));
+            assert!(s.notes.iter().any(|n| n.id == new));
+        });
+        engine.shutdown();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn expanded_assistant_fits_until_activity_is_opened(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let engine = test_engine(dir.path());
+        engine.record_mcp_audit(aeronote_app::McpAuditEntry {
+            client: "stdio".into(),
+            tool: "list_notes".into(),
+            outcome: "ok".into(),
+            target: None,
+            timestamp: chrono::Utc::now(),
+            success: true,
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        let scroll = store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.set_nav(NavDestination::Mcp, cx);
+            s.settings.mcp_enabled = true;
+            s.mcp_scroll.clone()
+        });
+        let handle = cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.run_until_parked();
+        let toggle = |view: &mut VisualTestContext| {
+            view.debug_bounds("activity-toggle")
+                .expect("activity header")
+        };
+        assert_eq!(
+            scroll.max_offset().y,
+            px(0.),
+            "idle page must fit with recent activity"
+        );
+        let header = toggle(&mut view);
+        assert!(header.bottom() < scroll.bounds().bottom());
+        view.simulate_click(header.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert!(view.debug_bounds("activity-body").is_some());
+        assert!(scroll.max_offset().y > px(0.));
+        let header = toggle(&mut view);
+        view.simulate_click(header.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(
+            scroll.max_offset().y,
+            px(0.),
+            "collapsing should remove the scrollbar"
+        );
+        engine.shutdown();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_activity_reveals_grouped_requests_after_scrolling(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+        let dir = tempfile::tempdir().expect("test fixture");
+        let engine = test_engine(dir.path());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(true);
+            s.set_nav(NavDestination::Mcp, cx);
+        });
+        let handle = cx.open_window(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| CompactView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.run_until_parked();
+        assert!(view.debug_bounds("activity-toggle").is_none());
+        for tool in [
+            "list_notes",
+            "list_notes",
+            "list_conflicts",
+            "search_notes",
+            "search_notes",
+            "search_notes",
+            "search_notes",
+            "read_note",
+            "list_notes",
+        ] {
+            engine.record_mcp_audit(aeronote_app::McpAuditEntry {
+                client: "stdio".into(),
+                tool: tool.into(),
+                outcome: "ok".into(),
+                target: None,
+                timestamp: chrono::Utc::now(),
+                success: true,
+            });
+        }
+        let scroll = store.update(&mut view, |s, cx| {
+            s.reload_all_sync();
+            cx.notify();
+            s.mcp_scroll.clone()
+        });
+        let settle = |view: &mut VisualTestContext| {
+            for _ in 0..40 {
+                view.background_executor
+                    .advance_clock(std::time::Duration::from_millis(16));
+                view.update(gpui::Window::simulate_next_frame);
+                view.run_until_parked();
+            }
+        };
+        settle(&mut view);
+        assert!(view.debug_bounds("activity-body").is_none());
+        view.simulate_mouse_move(scroll.bounds().center(), None, gpui::Modifiers::default());
+        view.simulate_event(ScrollEvent {
+            position: scroll.bounds().center(),
+            delta: ScrollDelta::Lines(point(0., -30.)),
+            modifiers: gpui::Modifiers::default(),
+            source: ScrollSource::Pointer,
+            touch_phase: TouchPhase::Moved,
+        });
+        settle(&mut view);
+        let header = view
+            .debug_bounds("activity-toggle")
+            .expect("collapsed history");
+        assert!(
+            header.bottom() <= scroll.bounds().bottom(),
+            "header={header:?} viewport={:?} offset={:?} max={:?}",
+            scroll.bounds(),
+            scroll.offset(),
+            scroll.max_offset()
+        );
+        view.simulate_click(header.center(), gpui::Modifiers::default());
+        settle(&mut view);
+        let body = view
+            .debug_bounds("activity-body")
+            .expect("expanded history");
+        assert!(body.top() >= scroll.bounds().top() && body.bottom() <= scroll.bounds().bottom());
+        let header = view
+            .debug_bounds("activity-toggle")
+            .expect("expanded header");
+        view.simulate_click(header.center(), gpui::Modifiers::default());
+        settle(&mut view);
+        assert!(view.debug_bounds("activity-body").is_none());
+        engine.shutdown();
+    }
+
+    #[gpui::test]
+    fn compact_tabs_fit_with_long_tag(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let engine = test_engine(dir.path());
+        let long = "averylongtagthatdoesnotfitwithouttruncation";
+        for done in [true, false] {
+            engine
+                .create_note(CreateNoteRequest {
+                    title: format!("Plan {done}"),
+                    content: "notes".into(),
+                    tags: vec![long.to_string()],
+                    private: false,
+                    done,
+                    pinned: false,
+                })
+                .expect("test fixture");
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test fixture");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<AsyncUiEvent>();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(false, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, _| s.set_window_is_compact(true));
+        let handle = cx.open_window(size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| CompactView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut ctx = VisualTestContext::from_window(handle.into(), cx);
+        ctx.run_until_parked();
+        for tab in [NoteTab::Active, NoteTab::Archive] {
+            store.update(&mut ctx, |s, cx| s.set_tab(tab, cx));
+            for tag in [None, Some(long.into())] {
+                store.update(&mut ctx, |s, cx| s.set_tag_filter(tag.clone(), cx));
+                ctx.run_until_parked();
+                let active_tab = ctx
+                    .debug_bounds("expanded-tab-active")
+                    .expect("active tab bounds");
+                let archived_tab = ctx
+                    .debug_bounds("expanded-tab-archived")
+                    .expect("archived tab bounds");
+                let tag_button = ctx
+                    .debug_bounds("compact-tag-button")
+                    .expect("tag button bounds");
+                let multi_toggle = ctx
+                    .debug_bounds("compact-multi-toggle")
+                    .expect("multi-select button bounds");
+                assert!(
+                    active_tab.right() <= archived_tab.left()
+                        && archived_tab.right() <= tag_button.left()
+                        && tag_button.right() <= multi_toggle.left()
+                        && multi_toggle.right() <= px(COMPACT_WIDTH)
+                );
+            }
+        }
+        engine.shutdown();
     }
 }

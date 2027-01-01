@@ -48,7 +48,9 @@ Downloads are verified by file size and SHA-256 against GitHub's release metadat
 
 ## Everyday Usage
 
-- **Images, Archive & Trash:** paste, drag-and-drop, or attach PNG, JPEG, WebP, or GIF images into any note. Archiving moves a public note into `archive/`; deleting moves it to **Trash** until automatic cleanup.
+- **Notes, checklists & images:** click **New note** to start a draft in the current view. Use the editor toolbar to insert checklists or attach PNG, JPEG, WebP, or GIF images (you can also paste or drag-and-drop images directly into a note).
+- **Archive, Empty archive & Undo:** archiving moves a public note into `archive/` and unpins it; **Empty archive** moves all confirmed archived notes in the current view to Trash while leaving conflicted notes untouched. Single and bulk archive, unarchive, and Trash actions can be undone from the toast notification (undoing an archive restores previous pins; manually unarchiving keeps them unpinned).
+- **Conflict resolution:** click **Resolve conflict** to compare each differing section, pick the version(s) to keep, and click **Save** (or press **Back**, **Cancel**, or **Esc** to leave without saving). If another device resolves the conflict first, AeroNote automatically shows the updated note.
 - **Private Vault:** click the lock icon to switch into **Private** (with separate notes, tags, images, and archive). Press **Ctrl+L** on desktop to lock and return to regular notes.
 - **Desktop windows & hotkeys:** configure **Compact**, **Expanded**, or **Last used** under **Settings → Window & Tray → Default window**, and press **Ctrl+E** to switch modes. You can also bind global hotkeys in your desktop environment. For example, on Hyprland:
 
@@ -76,7 +78,9 @@ Point any MCP-compatible client at `aeronote mcp --stdio`:
 }
 ```
 
-When the desktop app is running, edits stream straight through it so open notes refresh live and sync to your phone automatically. MCP starts **read-only** by default; enable **Allow writes** or the optional loopback HTTP endpoint (`127.0.0.1:3737/mcp`) in **Settings → AI Assistant (MCP)**.
+When the desktop app is running, edits stream straight through it so open notes refresh live and sync to your phone automatically. MCP starts **read-only** by default; in **AI Assistant (MCP)** you can enable **Allow editing notes** or turn on the optional local HTTP endpoint (`127.0.0.1:3737/mcp`).
+
+Once an AI app makes a request, **Recent AI activity** appears as a collapsible timeline of the last 40 requests from this session, highlighting edits and blocked actions while collapsing repeated reads into one row. Hover over any row's icon to see the connection type and exact timestamp; quitting AeroNote clears the session history.
 
 ---
 

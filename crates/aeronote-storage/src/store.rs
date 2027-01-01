@@ -1102,7 +1102,7 @@ impl VaultStorage {
         id: NoteId,
         hlc: Hlc,
         deleted_hash: Option<[u8; 32]>,
-    ) -> DomainResult<()> {
+    ) -> DomainResult<Option<String>> {
         let existing_entry = self.index.get_sync_entry(id)?;
         let rel = existing_entry
             .as_ref()
@@ -1111,9 +1111,10 @@ impl VaultStorage {
             .unwrap_or_else(|| format!("private/{id}.md.enc"));
         let trash_name = rel.strip_prefix("private/").unwrap_or(&rel);
         let path = self.vault_root.join(&rel);
+        let mut key = None;
         let deleted_bytes = if path.exists() {
             let bytes = fs::read(&path).ok();
-            self.move_to_trash(&path, trash_name)?;
+            key = Some(self.move_to_trash(&path, trash_name)?);
             bytes
         } else {
             None
@@ -1128,7 +1129,7 @@ impl VaultStorage {
             is_deleted: true,
             base_snapshot: deleted_bytes.or(prev_base),
         })?;
-        Ok(())
+        Ok(key)
     }
 
     /// Lists all tags across public notes.
@@ -1361,8 +1362,31 @@ impl VaultStorage {
         self.index.clear_attachment_orphan(rel_path)
     }
 
+    pub fn trash_public(&self, id: NoteId, hlc: Hlc) -> DomainResult<String> {
+        let filename = self
+            .index
+            .filename_for_id(id)?
+            .ok_or_else(|| DomainError::NoteNotFound(id.to_string()))?;
+        let path = self.vault_root.join(&filename);
+        let deleted_bytes = fs::read(&path).ok();
+        let key = self.move_to_trash(&path, &filename)?;
+        let prev_base = self.index.get_sync_entry(id)?.and_then(|e| e.base_snapshot);
+
+        self.index.remove_public_note(id)?;
+        self.index.upsert_sync_entry(&SyncEntry {
+            id,
+            kind: NoteKind::PublicMd,
+            filename: filename.clone(),
+            content_hash: [0u8; 32],
+            hlc,
+            is_deleted: true,
+            base_snapshot: deleted_bytes.or(prev_base),
+        })?;
+        Ok(key)
+    }
+
     /// Moves a file safely into `.aeronote/trash/<timestamp>-<name>` before deletion.
-    fn move_to_trash(&self, path: &Path, display_name: &str) -> DomainResult<()> {
+    fn move_to_trash(&self, path: &Path, display_name: &str) -> DomainResult<String> {
         let trash_dir = self.vault_root.join(".aeronote").join("trash");
         fs::create_dir_all(&trash_dir)
             .map_err(|e| DomainError::StorageFailure(format!("failed to create trash dir: {e}")))?;
@@ -1371,7 +1395,8 @@ impl VaultStorage {
             .and_then(|n| n.to_str())
             .unwrap_or(display_name);
         let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
-        let dest = trash_dir.join(format!("{ts}-{}_{safe_name}", NoteId::new_v7()));
+        let key = format!("{ts}-{}_{safe_name}", NoteId::new_v7());
+        let dest = trash_dir.join(&key);
         fs::rename(path, &dest)
             .or_else(|_| {
                 fs::copy(path, &dest)?;
@@ -1382,7 +1407,8 @@ impl VaultStorage {
                     "failed to move {} to trash: {e}",
                     path.display()
                 ))
-            })
+            })?;
+        Ok(key)
     }
 
     /// Prevents path traversal, absolute paths, drive prefixes, and backslash escapes outside vault root.
@@ -1417,7 +1443,13 @@ impl NoteRepository for VaultStorage {
             .filename_for_id(id)?
             .ok_or_else(|| DomainError::NoteNotFound(id.to_string()))?;
         let path = self.vault_root.join(&filename);
-        let raw_bytes = fs::read(&path).map_err(|_| DomainError::NoteNotFound(id.to_string()))?;
+        let raw_bytes = fs::read(&path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                DomainError::NoteNotFound(id.to_string())
+            } else {
+                DomainError::StorageFailure(format!("failed to read {filename}: {err}"))
+            }
+        })?;
         let raw_text = String::from_utf8(raw_bytes.clone()).map_err(|e| {
             DomainError::StorageFailure(format!("non-UTF-8 markdown file {filename}: {e}"))
         })?;
@@ -1502,31 +1534,7 @@ impl NoteRepository for VaultStorage {
     }
 
     fn delete_public(&self, id: NoteId, hlc: Hlc) -> DomainResult<()> {
-        let filename = self
-            .index
-            .filename_for_id(id)?
-            .ok_or_else(|| DomainError::NoteNotFound(id.to_string()))?;
-        let path = self.vault_root.join(&filename);
-        let exists = path.exists();
-        let deleted_bytes = if exists { fs::read(&path).ok() } else { None };
-        let prev_base = self.index.get_sync_entry(id)?.and_then(|e| e.base_snapshot);
-
-        // Remove from index & persist tombstone BEFORE moving file to trash so the
-        // filesystem watcher never races with `delete_public`.
-        self.index.remove_public_note(id)?;
-        self.index.upsert_sync_entry(&SyncEntry {
-            id,
-            kind: NoteKind::PublicMd,
-            filename: filename.clone(),
-            content_hash: [0u8; 32],
-            hlc,
-            is_deleted: true,
-            base_snapshot: deleted_bytes.or(prev_base),
-        })?;
-        if exists {
-            self.move_to_trash(&path, &filename)?;
-        }
-        Ok(())
+        self.trash_public(id, hlc).map(drop)
     }
 }
 

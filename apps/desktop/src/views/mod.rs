@@ -1,7 +1,7 @@
+mod activity;
 mod autoscroll;
 pub mod compact;
 pub mod expanded;
-pub mod morph_button;
 mod motion;
 pub mod panels;
 pub mod tooltip;
@@ -34,6 +34,87 @@ use crate::store::{
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::tooltip::OrbitTooltipExt as _;
+
+/// Keep the live inputs through a window swap, including selection and undo history.
+/// The store holds weak references except during the actual swap.
+pub struct DocumentInputs {
+    search: gpui::WeakEntity<InputState>,
+    title: gpui::WeakEntity<InputState>,
+    body: gpui::WeakEntity<EditorState>,
+}
+
+pub struct DocumentHandoff {
+    search: Entity<InputState>,
+    title: Entity<InputState>,
+    body: Entity<EditorState>,
+    focus: Option<gpui::FocusHandle>,
+}
+
+impl DocumentInputs {
+    /// Reuses live inputs handed off across a layout switch, or creates fresh ones and
+    /// registers weak handles on `store` for the next switch.
+    pub fn init_or_take(
+        store: &Entity<AppStore>,
+        dark: bool,
+        initial_search: &str,
+        initial_title: &str,
+        initial_body: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Entity<InputState>, Entity<InputState>, Entity<EditorState>) {
+        let (search_input, title_input, body_editor) =
+            if let Some(inputs) = store.update(cx, |s, _| s.handoff.take()) {
+                if let Some(focus) = inputs.focus {
+                    focus.focus(window, cx);
+                }
+                (inputs.search, inputs.title, inputs.body)
+            } else {
+                let search_input = cx.new(|cx| {
+                    let mut st = InputState::new(window, cx).placeholder("Search notes…");
+                    if !initial_search.is_empty() {
+                        st.set_value(initial_search.to_owned(), window, cx);
+                    }
+                    st
+                });
+                let title_input = cx.new(|cx| {
+                    let mut st = InputState::new(window, cx).placeholder("Untitled");
+                    if !initial_title.is_empty() {
+                        st.set_value(initial_title.to_owned(), window, cx);
+                    }
+                    st
+                });
+                let body_editor = create_markdown_editor(dark, initial_body, window, cx);
+                (search_input, title_input, body_editor)
+            };
+        store.update(cx, |s, _| {
+            s.inputs = Some(Self {
+                search: search_input.downgrade(),
+                title: title_input.downgrade(),
+                body: body_editor.downgrade(),
+            });
+        });
+        (search_input, title_input, body_editor)
+    }
+
+    pub fn capture(&self, window: &Window, cx: &App) -> Option<DocumentHandoff> {
+        let search = self.search.upgrade()?;
+        let title = self.title.upgrade()?;
+        let body = self.body.upgrade()?;
+        let focus = [
+            search.read(cx).focus_handle(cx),
+            title.read(cx).focus_handle(cx),
+            body.read(cx).focus_handle(cx),
+        ]
+        .into_iter()
+        .find(|f| f.is_focused(window));
+        Some(DocumentHandoff {
+            search,
+            title,
+            body,
+            focus,
+        })
+    }
+}
 
 /// Shared input entities for modal dialogs (owned per window so GPUI text fields work cleanly).
 #[allow(clippy::struct_field_names)]
@@ -116,11 +197,11 @@ impl ModalInputs {
             | ActiveDialog::VaultGate { .. }
             | ActiveDialog::ConfirmMcpVault
             | ActiveDialog::ConfirmDelete(_)
+            | ActiveDialog::ConfirmEmptyArchive { .. }
             | ActiveDialog::ConfirmBulkDelete => {
                 root_focus.focus(window, cx);
             }
-            ActiveDialog::NewNoteMenu
-            | ActiveDialog::PeerSyncMenu(_)
+            ActiveDialog::PeerSyncMenu(_)
             | ActiveDialog::TagFilterMenu
             | ActiveDialog::NoteMoreMenu(_)
             | ActiveDialog::CardContextMenu { .. }
@@ -567,7 +648,7 @@ pub fn install_editor_keystroke_interceptor(
                 && s.nav == NavDestination::Notes
                 && s.active_note.is_some()
                 && s.editor_mode == EditorViewMode::Edit
-                && (!is_compact || s.compact_editing)
+                && (!is_compact || s.document_open())
         };
         if !can_edit_body {
             return;
@@ -1029,51 +1110,72 @@ fn empty_notes_copy(
     }
 }
 
-fn archive_button(
+/// Shared collection actions on the shelf and the compact list.
+fn collection_action(
     store: &Entity<AppStore>,
-    tab: NoteTab,
-    in_vault: bool,
     theme: &OrbitTheme,
-) -> AnyElement {
-    let store = store.clone();
-    let archived = tab == NoteTab::Archive;
-    let label = if archived {
-        if in_vault {
-            "Back to private"
-        } else {
-            "Back to notes"
-        }
-    } else {
-        "Archive"
-    };
-    pill_btn(
-        "archive-navigation",
-        label,
-        Some(if archived { "left" } else { "archive" }),
-        36.0,
-        theme.soft,
-        theme.muted,
-        None,
-        theme.select,
-        move |_, _, cx| {
-            store.update(cx, |s, cx| {
-                s.set_tab(
-                    if archived {
-                        NoteTab::Active
-                    } else {
-                        NoteTab::Archive
-                    },
-                    cx,
-                );
-            });
-        },
+    compact: bool,
+    cx: &App,
+) -> Option<AnyElement> {
+    let state = store.read(cx);
+    let target = store.clone();
+    if state.multi_mode() {
+        return None;
+    }
+    if state.tab == NoteTab::Archive {
+        return (!state.has_filter() && !state.notes.is_empty()).then(|| {
+            pill_btn(
+                "empty-archive",
+                "Empty archive",
+                Some("trash"),
+                if compact { 46. } else { 36. },
+                theme.soft,
+                theme.danger,
+                None,
+                theme.select,
+                move |_, _, cx| target.update(cx, AppStore::confirm_empty_archive),
+            )
+        });
+    }
+    let hover = theme.accent_hover;
+    Some(
+        div()
+            .id("new-note")
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .h(px(if compact { 50. } else { 36. }))
+            .px(px(if compact { 20. } else { 15. }))
+            .rounded(px(if compact { 18. } else { 14. }))
+            .bg(theme.accent)
+            .text_color(theme.on_accent)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(14.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover).rounded_full())
+            .active(|s| s.rounded(px(9.)))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| {
+                target.update(cx, |s, cx| s.create_note(s.in_vault, cx));
+            })
+            .child(
+                div()
+                    .child(orbit_icon("plus", 19., theme.on_accent))
+                    .with_animation("new-note-plus", motion::entrance(250), |el, t| {
+                        el.relative().top(px(6. * (1. - t))).opacity(t)
+                    }),
+            )
+            .child("New note")
+            .into_any_element(),
     )
 }
 
-/// Material 3 Expressive single-select Connected Button Group for `Active | Archived`
-/// in the Expanded window's shelf header so switching collections never looks like an action
-/// that archives the currently selected note in the split layout below.
-fn render_expanded_collection_tabs(
+fn collection_tabs(
     store: &Entity<AppStore>,
     tab: NoteTab,
     on_panel: bool,
@@ -1121,6 +1223,7 @@ fn render_expanded_collection_tabs(
         row = row.child(
             div()
                 .id(id)
+                .debug_selector(move || id.to_string())
                 .w(px(tab_w))
                 .h(px(height))
                 .flex_none()
@@ -1196,7 +1299,7 @@ fn empty_notes(
             move |_, _, cx| store.update(cx, AppStore::clear_filters),
         ))
     } else if archived {
-        Some(archive_button(&store, state.tab, in_vault, theme))
+        None
     } else {
         create
     };
@@ -2478,18 +2581,15 @@ fn render_markdown_preview_inner(
     container
 }
 
-/// Renders the Supercharged Preview inline conflict resolver: the full note once with flat Orbit
-/// tonal device blocks only at conflicting regions and right-aligned rounded-square selection
-/// checkboxes with Material 3 Expressive spring morphs (clearly distinct from note checklists).
+/// Renders the inline conflict resolver: unchanged text alongside selectable per-device
+/// cards for each conflicting section.
 #[allow(clippy::too_many_lines)]
-pub fn render_inline_conflict_preview(
-    note_id: NoteId,
+fn render_inline_conflict_preview(
     conflict: &InlineConflictState,
     theme: &OrbitTheme,
     dark: bool,
     compact: bool,
     store: &Entity<AppStore>,
-    cx: &App,
 ) -> Div {
     let mut col = div()
         .w_full()
@@ -2499,15 +2599,11 @@ pub fn render_inline_conflict_preview(
         .font_family(FONT_DISPLAY)
         .text_color(theme.ink);
 
-    let mut salt = 1usize;
     for segment in &conflict.view.segments {
         match segment {
             InlineConflictSegment::Unchanged { markdown } => {
                 if !markdown.trim().is_empty() {
-                    col = col.child(render_markdown_preview_inner(
-                        note_id, markdown, theme, compact, true, salt, store, cx,
-                    ));
-                    salt = salt.saturating_add(1);
+                    col = col.child(div().w_full().cursor_default().child(markdown.clone()));
                 }
             }
             InlineConflictSegment::Conflict {
@@ -2542,8 +2638,6 @@ pub fn render_inline_conflict_preview(
                     };
                     let store_toggle = store.clone();
                     let variant_md = variant.lines.join("\n");
-                    let card_salt = salt;
-                    salt = salt.saturating_add(1);
                     let card_id = g_idx.saturating_mul(100).saturating_add(v_idx);
                     let check_sz = if compact { 18.0 } else { 19.0 };
                     let fg = colors.fg;
@@ -2615,16 +2709,11 @@ pub fn render_inline_conflict_preview(
                                     )
                                     .child(selection_box),
                             )
-                            .child(div().w_full().child(render_markdown_preview_inner(
-                                note_id,
-                                &variant_md,
-                                theme,
-                                compact,
-                                true,
-                                card_salt,
-                                store,
-                                cx,
-                            )))
+                            .child(div().w_full().child(if variant_md.is_empty() {
+                                "(Delete this section)".to_owned()
+                            } else {
+                                variant_md
+                            }))
                             .with_spring(
                                 ("conflict-card", card_id),
                                 SpringAnimation::new(SpringConfig::new(680.0, 42.0, 1.0))
@@ -2646,97 +2735,172 @@ pub fn render_inline_conflict_preview(
     col
 }
 
-/// Option B: Standard Material 3 Expressive button group (zero outer tray, zero outline borders)
-/// docked cleanly at the bottom during inline conflict resolution.
-pub fn render_resolve_conflict_bar(
-    store: &Entity<AppStore>,
-    theme: &OrbitTheme,
+fn resolver_keys(
+    keys: Entity<AppStore>,
     compact: bool,
-) -> AnyElement {
-    let store_cancel = store.clone();
-    let store_save = store.clone();
-    let cancel_hover = theme.select;
-    let save_hover = theme.accent_hover;
-    let height = if compact { 38.0 } else { 40.0 };
-
-    let cancel_btn = div()
-        .id(if compact {
-            "compact-conflict-cancel"
-        } else {
-            "expanded-conflict-cancel"
-        })
-        .h(px(height))
-        .px(px(18.0))
-        .rounded_full()
-        .bg(theme.soft)
-        .text_color(theme.ink)
-        .when(compact, Styled::shadow_sm)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.0))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(move |s| s.bg(cancel_hover))
-        .active(|s| s.rounded(px(12.0)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| store_cancel.update(cx, AppStore::cancel_resolve_conflict))
-        .child("Cancel");
-
-    let save_btn = div()
-        .id(if compact {
-            "compact-conflict-save"
-        } else {
-            "expanded-conflict-save"
-        })
-        .h(px(height))
-        .px(px(22.0))
-        .rounded_full()
-        .bg(theme.accent)
-        .text_color(theme.on_accent)
-        .when(compact, Styled::shadow_sm)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(move |s| s.bg(save_hover))
-        .active(|s| s.rounded(px(12.0)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| store_save.update(cx, AppStore::save_resolve_conflict))
-        .child("Save");
-
-    let group = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .flex_none()
-        .child(cancel_btn)
-        .child(save_btn);
-
-    if compact {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(14.0))
-            .flex()
-            .justify_center()
-            .child(group)
-            .into_any_element()
-    } else {
-        div()
-            .w_full()
-            .pt(px(10.0))
-            .pb(px(12.0))
-            .flex()
-            .justify_center()
-            .flex_none()
-            .child(group)
-            .into_any_element()
+) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) {
+    move |event, window, cx| {
+        use crate::windows::WindowController;
+        let modifiers = event.keystroke.modifiers;
+        let ctrl = modifiers.control || modifiers.platform;
+        match event.keystroke.key.as_str() {
+            "escape" => keys.update(cx, AppStore::cancel_resolve_conflict),
+            "l" if ctrl && keys.read(cx).vault_unlocked => {
+                keys.update(cx, AppStore::lock_vault);
+            }
+            "e" if ctrl && cx.has_global::<WindowController>() => {
+                if compact {
+                    WindowController::switch_to_expanded(window, cx);
+                } else {
+                    WindowController::switch_to_compact(window, cx);
+                }
+            }
+            _ => {}
+        }
+        window.prevent_default();
+        cx.stop_propagation();
     }
+}
+
+fn resolver(
+    store: &Entity<AppStore>,
+    compact: bool,
+    window: &Window,
+    fallback: &gpui::FocusHandle,
+    cx: &App,
+) -> Option<AnyElement> {
+    let state = store.read(cx);
+    let conflict = state.inline_conflict.as_ref()?;
+    let theme = state.theme();
+    let title = state.note_display_title(conflict.view.note_id);
+    let cancel = store.clone();
+    let save = store.clone();
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(14.))
+        .py(px(12.))
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+        .when(compact, |el| {
+            el.child(pill_btn(
+                "resolver-back",
+                "Back",
+                Some("left"),
+                38.,
+                theme.soft,
+                theme.ink,
+                None,
+                theme.select,
+                move |_, _, cx| cancel.update(cx, AppStore::cancel_resolve_conflict),
+            ))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .when(compact, |el| {
+            el.child(pill_btn(
+                "resolver-save",
+                "Save",
+                Some("check"),
+                38.,
+                theme.accent,
+                theme.on_accent,
+                None,
+                theme.accent_hover,
+                move |_, _, cx| save.update(cx, AppStore::save_resolve_conflict),
+            ))
+        });
+    let pane = div()
+        .id("resolver-body")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(18.))
+        .pb(px(24.))
+        .child(
+            div()
+                .max_w(px(800.))
+                .mx_auto()
+                .child(render_inline_conflict_preview(
+                    conflict,
+                    &theme,
+                    state.is_dark(),
+                    compact,
+                    store,
+                )),
+        );
+    // Keep the focused editor's handle in the dispatch tree while its input is hidden.
+    // Escape and layout shortcuts still work, and Cancel restores the original caret.
+    let focus = window.focused(cx).unwrap_or_else(|| fallback.clone());
+    Some(
+        div()
+            .id("resolver")
+            .track_focus(&focus)
+            .capture_key_down(resolver_keys(store.clone(), compact))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .text_color(theme.ink)
+            .font_family(FONT_DISPLAY)
+            .child(header)
+            .child(motion::SmoothScroll::retained(
+                pane,
+                &state.resolver_scroll,
+                &theme,
+            ))
+            .when(!compact, |el| {
+                el.child(render_resolve_conflict_bar(store, &theme))
+            })
+            .when_some(
+                render_toast(store, &theme, compact, cx),
+                ParentElement::child,
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_resolve_conflict_bar(store: &Entity<AppStore>, theme: &OrbitTheme) -> AnyElement {
+    let cancel = store.clone();
+    let save = store.clone();
+    div()
+        .w_full()
+        .py(px(14.))
+        .flex()
+        .justify_center()
+        .items_center()
+        .gap(px(8.))
+        .flex_none()
+        .child(pill_btn(
+            "expanded-conflict-cancel",
+            "Cancel",
+            None,
+            40.,
+            theme.soft,
+            theme.ink,
+            None,
+            theme.select,
+            move |_, _, cx| cancel.update(cx, AppStore::cancel_resolve_conflict),
+        ))
+        .child(pill_btn(
+            "expanded-conflict-save",
+            "Save",
+            Some("check"),
+            40.,
+            theme.accent,
+            theme.on_accent,
+            None,
+            theme.accent_hover,
+            move |_, _, cx| save.update(cx, AppStore::save_resolve_conflict),
+        ))
+        .into_any_element()
 }
 
 fn render_inline_row(
@@ -2933,42 +3097,47 @@ pub fn render_toast(
 ) -> Option<AnyElement> {
     let state = store.read(cx);
     let toast = state.toast.as_ref()?.clone();
-    let bottom = if compact && state.nav == NavDestination::Notes {
-        72.0
-    } else {
-        16.0
-    };
+    let bottom =
+        if (compact && state.nav == NavDestination::Notes) || state.inline_conflict.is_some() {
+            72.0
+        } else {
+            16.0
+        };
     let surface_hover = theme.surface.opacity(0.28);
-    let action_btn = toast.action.map(|action| match action {
-        ToastAction::OpenFolder { label, path } => {
-            let store_open = store.clone();
-            div()
-                .id("toast-open-folder-btn")
-                .h(px(24.0))
-                .px(px(9.0))
-                .rounded_full()
-                .bg(theme.surface.opacity(0.16))
-                .hover(move |s| s.bg(surface_hover))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .flex_none()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.surface)
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, _, cx| {
-                    let target = path.clone();
-                    store_open.update(cx, |s, cx| s.open_exported_folder(&target, cx));
-                })
-                .child(orbit_icon("folder", 12.0, theme.surface))
-                .child(label)
-        }
+    let action_btn = toast.action.map(|action| {
+        let (label, icon) = match &action {
+            ToastAction::OpenFolder { label, .. } => (label.clone(), "folder"),
+            ToastAction::Undo(_) => ("Undo".to_owned(), "restore"),
+        };
+        let store_action = store.clone();
+        div()
+            .id("toast-action")
+            .h(px(34.0))
+            .px(px(14.0))
+            .rounded_full()
+            .bg(theme.surface.opacity(0.16))
+            .hover(move |s| s.bg(surface_hover))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .flex_none()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.surface)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| {
+                store_action.update(cx, |s, cx| match &action {
+                    ToastAction::OpenFolder { path, .. } => s.open_exported_folder(path, cx),
+                    ToastAction::Undo(_) => s.undo_last_action(cx),
+                });
+            })
+            .child(orbit_icon(icon, 15.0, theme.surface))
+            .child(label)
     });
 
     Some(

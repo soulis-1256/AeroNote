@@ -152,6 +152,12 @@ impl WindowController {
     /// Swaps directly from the currently open Expanded window into the Compact
     /// Tray Popover (anchored to the tray icon) with zero overlap and zero state loss.
     pub fn switch_to_compact(current_window: &mut gpui::Window, cx: &mut App) {
+        cx.global::<Self>().store.clone().update(cx, |s, cx| {
+            s.handoff = s
+                .inputs
+                .as_ref()
+                .and_then(|i| i.capture(current_window, cx));
+        });
         current_window.remove_window();
         Self::open_mode(WindowMode::Compact, false, cx);
     }
@@ -159,6 +165,12 @@ impl WindowController {
     /// Swaps directly from the currently open Compact Tray Popover into the
     /// Expanded window with zero overlap and zero state loss.
     pub fn switch_to_expanded(current_window: &mut gpui::Window, cx: &mut App) {
+        cx.global::<Self>().store.clone().update(cx, |s, cx| {
+            s.handoff = s
+                .inputs
+                .as_ref()
+                .and_then(|i| i.capture(current_window, cx));
+        });
         current_window.remove_window();
         Self::open_mode(WindowMode::Expanded, false, cx);
     }

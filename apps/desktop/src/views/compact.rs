@@ -3,10 +3,10 @@ use std::time::{Duration, Instant};
 
 use aeronote_domain::{Note, NoteSummary};
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, Context, CursorStyle, Entity, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
+    AnimationExt, AnyElement, App, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, ScrollHandle, SharedString, SpringPlayback, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::{Editor, EditorState, GutterStyle, Input, InputEvent, InputState};
@@ -17,10 +17,6 @@ use crate::store::{
 };
 use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
-use crate::views::morph_button::{
-    MorphDirection, MorphMenuItem, MorphingSplitButtonSpec, render_anchored_morph_overlay,
-    render_anchored_morph_rest, render_floating_morph_button,
-};
 use crate::views::motion::{
     EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, NoteCard,
     SearchBarColors, SmoothScroll, Transition, TypingMotion, entrance, install_editor_scrollbar,
@@ -33,13 +29,12 @@ use crate::views::tooltip::{
     OrbitTooltipExt as _, TooltipSide, dismiss_window_tooltip, render_orbit_tooltip,
 };
 use crate::views::{
-    ModalInputs, active_formats_for_editor, apply_format_action, archive_button,
-    bind_editor_context_menu, bind_input_context_menu, clear_preview_selection,
-    create_markdown_editor, empty_notes, handle_dropped_paths, handle_editor_paste,
-    has_preview_selection, icon_btn_tip, install_editor_keystroke_interceptor, menu_chevron,
-    orbit_icon, orbit_mark, pick_and_attach_images, preview_selected_text, px_to_i16,
-    render_bulk_bar, render_editor_tag_chip, render_inline_conflict_preview,
-    render_markdown_preview, render_mode_toggle, render_resolve_conflict_bar,
+    ModalInputs, active_formats_for_editor, apply_format_action, bind_editor_context_menu,
+    bind_input_context_menu, clear_preview_selection, collection_tabs, empty_notes,
+    handle_dropped_paths, handle_editor_paste, has_preview_selection, icon_btn_tip,
+    install_editor_keystroke_interceptor, menu_chevron, orbit_icon, orbit_mark,
+    pick_and_attach_images, preview_selected_text, px_to_i16, render_bulk_bar,
+    render_editor_tag_chip, render_markdown_preview, render_mode_toggle,
     render_selectable_preview_title, render_toast, sync_smooth_caret_theme, update_editor_theme,
 };
 use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, WindowController};
@@ -54,6 +49,7 @@ pub struct CompactView {
     body_editor: Entity<EditorState>,
     editor_scroll: EditorScrollBridge,
     modal_inputs: ModalInputs,
+    page_entrance: SpringPlayback,
     middle_scroll: Option<MiddleScroll>,
     synced_note_id: Option<aeronote_domain::NoteId>,
     synced_revision: u64,
@@ -61,13 +57,10 @@ pub struct CompactView {
     synced_search: String,
     synced_search_placeholder: String,
     synced_body_placeholder: &'static str,
-    list_scroll: ScrollHandle,
-    list_scope: Option<(NoteTab, Option<String>, bool)>,
     synced_device_name: String,
     synced_focus_title_nonce: u64,
     synced_dialog_open_nonce: u64,
     synced_dialog_close_nonce: u64,
-    fab: Transition,
     lock_expand: Transition,
     fmt_text_open: bool,
     has_been_activated: bool,
@@ -139,21 +132,15 @@ impl CompactView {
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let search_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Search notes…");
-            if !initial_search.is_empty() {
-                st.set_value(initial_search.clone(), window, cx);
-            }
-            st
-        });
-        let title_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Untitled");
-            if !initial_title.is_empty() {
-                st.set_value(initial_title, window, cx);
-            }
-            st
-        });
-        let body_editor = create_markdown_editor(dark, &initial_body, window, cx);
+        let (search_input, title_input, body_editor) = super::DocumentInputs::init_or_take(
+            &store,
+            dark,
+            &initial_search,
+            &initial_title,
+            &initial_body,
+            window,
+            cx,
+        );
         let editor_scroll =
             install_editor_scrollbar(&body_editor, "compact-editor-scrollbar", &store, cx);
         let modal_inputs = ModalInputs::new(&device_name, &store, window, cx);
@@ -282,13 +269,13 @@ impl CompactView {
         );
 
         Self {
-            store,
             focus_handle,
             search_input,
             title_input,
             body_editor,
             editor_scroll,
             modal_inputs,
+            page_entrance: SpringPlayback::Running,
             middle_scroll: None,
             synced_note_id: initial_note_id,
             synced_revision: rev,
@@ -296,23 +283,16 @@ impl CompactView {
             synced_search: initial_search,
             synced_search_placeholder: "Search notes…".to_owned(),
             synced_body_placeholder: super::body_placeholder(false),
-            list_scroll: ScrollHandle::new(),
-            list_scope: None,
             synced_device_name: device_name,
             synced_focus_title_nonce: focus_title_nonce,
             synced_dialog_open_nonce: dialog_open_nonce,
             synced_dialog_close_nonce: dialog_close_nonce,
-            fab: Transition::default(),
             lock_expand: Transition::default(),
             fmt_text_open: false,
             has_been_activated: initial_active,
+            store,
             _subscriptions: subscriptions,
         }
-    }
-
-    #[cfg(test)]
-    pub fn list_scroll_for_test(&self) -> ScrollHandle {
-        self.list_scroll.clone()
     }
 
     #[allow(clippy::too_many_lines)]
@@ -328,7 +308,7 @@ impl CompactView {
             dialog_open_nonce,
             dialog_close_nonce,
             active_dialog,
-            compact_editing,
+            document_open,
             editor_mode,
         ) = {
             let s = self.store.read(cx);
@@ -345,7 +325,7 @@ impl CompactView {
                 s.dialog_open_nonce,
                 s.dialog_close_nonce,
                 s.dialog.clone(),
-                s.compact_editing,
+                s.document_open(),
                 s.editor_mode,
             )
         };
@@ -379,10 +359,6 @@ impl CompactView {
                 st.set_placeholder(next_body_placeholder, window, cx);
             });
         }
-        if search_q != self.synced_search || self.list_scope.as_ref() != Some(&scope) {
-            self.list_scope = Some(scope);
-            self.list_scroll = ScrollHandle::new();
-        }
         if search_q != self.synced_search {
             self.synced_search.clone_from(&search_q);
             self.search_input.update(cx, |st, cx| {
@@ -400,6 +376,10 @@ impl CompactView {
         if rev != self.synced_revision {
             let switched_note = note_id != self.synced_note_id;
             self.synced_note_id = note_id;
+            if switched_note {
+                self.store
+                    .update(cx, |s, _| s.preview_scroll = ScrollHandle::new());
+            }
             self.synced_revision = rev;
             if switched_note {
                 clear_preview_selection(window, cx);
@@ -440,7 +420,7 @@ impl CompactView {
 
         if focus_title_nonce != self.synced_focus_title_nonce {
             self.synced_focus_title_nonce = focus_title_nonce;
-            if active_dialog.is_none() && compact_editing && editor_mode == EditorViewMode::Edit {
+            if active_dialog.is_none() && document_open && editor_mode == EditorViewMode::Edit {
                 self.title_input.update(cx, |st, cx| st.focus(window, cx));
             }
         }
@@ -511,7 +491,7 @@ impl CompactView {
         // 4. Global shortcuts when no blocking modal is open
         if ctrl {
             match key {
-                "a" if self.store.read(cx).multi_mode
+                "a" if self.store.read(cx).multi_mode()
                     && !self
                         .search_input
                         .read(cx)
@@ -534,8 +514,7 @@ impl CompactView {
                     return;
                 }
                 "n" => {
-                    self.store
-                        .update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
+                    self.store.update(cx, |s, cx| s.create_note(s.in_vault, cx));
                     cx.stop_propagation();
                     return;
                 }
@@ -592,15 +571,11 @@ impl CompactView {
                     s.close_dialog(cx);
                     return false;
                 }
-                if s.multi_mode {
+                if s.multi_mode() {
                     s.clear_bulk_selection(cx);
                     return false;
                 }
-                if s.compact_editing && s.editor_mode == EditorViewMode::ResolveConflict {
-                    s.cancel_resolve_conflict(cx);
-                    return false;
-                }
-                if s.compact_editing {
+                if s.document_open() {
                     s.leave_compact_editor(cx);
                     return false;
                 }
@@ -711,7 +686,6 @@ impl CompactView {
                     theme.soft,
                     move |_, _, cx| {
                         store_brand.update(cx, |s, cx| {
-                            s.compact_editing = false;
                             s.set_nav(NavDestination::Notes, cx);
                         });
                     },
@@ -863,7 +837,6 @@ impl CompactView {
                     theme.soft,
                     move |_, _, cx| {
                         store_sync.update(cx, |s, cx| {
-                            s.compact_editing = false;
                             s.set_nav(NavDestination::Sync, cx);
                         });
                     },
@@ -879,7 +852,6 @@ impl CompactView {
                     theme.soft,
                     move |_, _, cx| {
                         store_mcp.update(cx, |s, cx| {
-                            s.compact_editing = false;
                             s.set_nav(NavDestination::Mcp, cx);
                         });
                     },
@@ -903,7 +875,6 @@ impl CompactView {
                     theme.soft,
                     move |_, _, cx| {
                         store_settings.update(cx, |s, cx| {
-                            s.compact_editing = false;
                             s.set_nav(NavDestination::Settings, cx);
                         });
                     },
@@ -944,7 +915,7 @@ impl CompactView {
     fn render_home(&self, theme: &OrbitTheme, window: &Window, cx: &Context<Self>) -> AnyElement {
         let state = self.store.read(cx);
         let tab = state.tab;
-        let multi_mode = state.multi_mode;
+        let multi_mode = state.multi_mode();
         let query_non_empty = !state.search_query.is_empty();
         let active_tag = state.tag_filter.clone();
         let notes = state.notes.clone();
@@ -992,7 +963,6 @@ impl CompactView {
                     hint_bg: theme.panel,
                     clear_hover_bg: theme.hover,
                 },
-                width_range: None,
             }
             .into_any_element()
         };
@@ -1020,11 +990,12 @@ impl CompactView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(archive_button(&self.store, tab, state.in_vault, theme))
+            .child(collection_tabs(&self.store, tab, false, theme))
             .child(
                 self.modal_inputs.menus.filter.wrap(
                     div()
                         .id("compact-filter-tags")
+                        .debug_selector(|| "compact-tag-button".into())
                         .h(px(36.0))
                         .max_w(px(136.0))
                         .px(px(12.0))
@@ -1098,12 +1069,9 @@ impl CompactView {
                 }
             }
             if !others.is_empty() {
-                let (icon_name, label) = if tab == NoteTab::Archive {
-                    ("archive", "Archived")
-                } else {
-                    ("clock", "Recent")
-                };
-                list_content = list_content.child(group_header(icon_name, label, theme));
+                if tab == NoteTab::Active && notes.iter().any(|n| n.pinned) {
+                    list_content = list_content.child(group_header("clock", "Recent", theme));
+                }
                 for (i, note) in others.into_iter().enumerate() {
                     let is_sel = bulk_selected.contains(&note.id);
                     list_content =
@@ -1133,27 +1101,31 @@ impl CompactView {
                     .child(filters_row),
             )
             .when(state.notes.is_empty(), |el| {
-                el.child(empty_notes(&self.store, theme, cx, None))
+                el.child(empty_notes(
+                    &self.store,
+                    theme,
+                    cx,
+                    if state.empty_collection() {
+                        super::collection_action(&self.store, theme, true, cx)
+                    } else {
+                        None
+                    },
+                ))
             })
             .when(!state.notes.is_empty(), |el| {
                 el.child(
                     div()
-                        .id("compact-list-scroll")
+                        .id(("compact-list-scroll", tab as usize))
                         .debug_selector(|| "compact-list-scroll".to_owned())
                         .flex_1()
                         .min_h_0()
                         .w_full()
                         .overflow_y_scroll()
                         .px(px(14.0))
-                        .child(list_content.with_animation(
-                            (
-                                "note-tab",
-                                (usize::from(state.in_vault) << 1) | (tab as usize),
-                            ),
-                            entrance(190),
-                            |el, t| el.relative().top(px(6.0 * (1.0 - t))).opacity(t),
-                        ))
-                        .map(|pane| SmoothScroll::retained(pane, &self.list_scroll, theme)),
+                        .child(list_content)
+                        .map(|pane| {
+                            SmoothScroll::retained(pane, &state.collection_scroll().list, theme)
+                        }),
                 )
             })
             .into_any_element()
@@ -1417,14 +1389,9 @@ impl CompactView {
         let store_more = self.store.clone();
         let store_add_tag = self.store.clone();
 
-        let (has_conflict, is_dark, smooth_typing, inline_conflict) = {
+        let (has_conflict, smooth_typing) = {
             let s = self.store.read(cx);
-            (
-                s.note_has_conflict(note_id),
-                s.is_dark(),
-                s.settings.smooth_typing,
-                s.inline_conflict.clone(),
-            )
+            (s.note_has_conflict(note_id), s.settings.smooth_typing)
         };
         let display_title = if note.frontmatter.title.trim().is_empty() {
             "Untitled".to_owned()
@@ -1769,22 +1736,8 @@ impl CompactView {
                 );
             }
 
-            let reading_content = if mode == EditorViewMode::ResolveConflict
-                && let Some(ref conflict_state) = inline_conflict
-            {
-                render_inline_conflict_preview(
-                    note_id,
-                    conflict_state,
-                    theme,
-                    is_dark,
-                    true,
-                    &self.store,
-                    cx,
-                )
-            } else {
-                render_markdown_preview(note_id, &note.body, theme, true, &self.store, cx)
-            };
-
+            let reading_content =
+                render_markdown_preview(note_id, &note.body, theme, true, &self.store, cx);
             let store_preview_ctx = self.store.clone();
             div()
                 .id("compact-preview-scroll")
@@ -1794,11 +1747,7 @@ impl CompactView {
                 .overflow_y_scroll()
                 .px(px(18.0))
                 .pt(px(10.0))
-                .pb(px(if mode == EditorViewMode::ResolveConflict {
-                    76.0
-                } else {
-                    24.0
-                }))
+                .pb(px(24.))
                 .when(mode == EditorViewMode::Preview, |el| {
                     el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                         cx.stop_propagation();
@@ -1845,189 +1794,186 @@ impl CompactView {
                     |el| el.child(div().w_full().mb(px(12.0)).child(preview_tags_row)),
                 )
                 .child(reading_content)
-                .map(|pane| SmoothScroll::new(pane, theme))
+                .map(|pane| {
+                    SmoothScroll::retained(pane, &self.store.read(cx).preview_scroll, theme)
+                })
                 .into_any_element()
         };
 
-        // Bottom floating toolbar when editing, or Save/Cancel bar in Resolve Conflict mode.
-        let floating_bar: Option<AnyElement> = if mode == EditorViewMode::ResolveConflict {
-            Some(render_resolve_conflict_bar(&self.store, theme, true))
-        } else {
-            (mode == EditorViewMode::Edit).then(|| {
-                let active_fmt = active_formats_for_editor(&self.body_editor, cx);
-                let text_open = self.fmt_text_open;
-                let hover_bg = theme.hover;
-                let ink = theme.ink;
-                let select_hi = theme.select;
-                let accent_hi = theme.accent;
+        // Floating formatting toolbar.
+        let floating_bar: Option<AnyElement> = (mode == EditorViewMode::Edit).then(|| {
+            let active_fmt = active_formats_for_editor(&self.body_editor, cx);
+            let text_open = self.fmt_text_open;
+            let hover_bg = theme.hover;
+            let ink = theme.ink;
+            let select_hi = theme.select;
+            let accent_hi = theme.accent;
 
-                let tools: &[FormatToolSpec] = if text_open {
-                    &[
-                        (FormatAction::H1, None, Some("H1"), "Heading 1"),
-                        (FormatAction::H2, None, Some("H2"), "Heading 2"),
-                        (FormatAction::Bold, Some("bold"), None, "Bold (Ctrl+B)"),
-                        (
-                            FormatAction::Italic,
-                            Some("italic"),
-                            None,
-                            "Italic (Ctrl+I)",
-                        ),
-                        (FormatAction::Strike, Some("strike"), None, "Strikethrough"),
-                    ]
-                } else {
-                    &[
-                        (FormatAction::Bullet, Some("list"), None, "Bullet list"),
-                        (
-                            FormatAction::NumberedList,
-                            Some("list-ordered"),
-                            None,
-                            "Numbered list",
-                        ),
-                        (FormatAction::Checklist, Some("tasks"), None, "Checklist"),
-                        (FormatAction::CodeBlock, Some("code"), None, "Code block"),
-                        (FormatAction::Quote, Some("quote"), None, "Quote"),
-                    ]
-                };
+            let tools: &[FormatToolSpec] = if text_open {
+                &[
+                    (FormatAction::H1, None, Some("H1"), "Heading 1"),
+                    (FormatAction::H2, None, Some("H2"), "Heading 2"),
+                    (FormatAction::Bold, Some("bold"), None, "Bold (Ctrl+B)"),
+                    (
+                        FormatAction::Italic,
+                        Some("italic"),
+                        None,
+                        "Italic (Ctrl+I)",
+                    ),
+                    (FormatAction::Strike, Some("strike"), None, "Strikethrough"),
+                ]
+            } else {
+                &[
+                    (FormatAction::Bullet, Some("list"), None, "Bullet list"),
+                    (
+                        FormatAction::NumberedList,
+                        Some("list-ordered"),
+                        None,
+                        "Numbered list",
+                    ),
+                    (FormatAction::Checklist, Some("tasks"), None, "Checklist"),
+                    (FormatAction::CodeBlock, Some("code"), None, "Code block"),
+                    (FormatAction::Quote, Some("quote"), None, "Quote"),
+                ]
+            };
 
-                let t_active = text_open || active_fmt.any_text_style();
-                let t_btn = div()
-                    .id("c-fmt-text-toggle")
-                    .w(px(34.0))
-                    .h(px(34.0))
-                    .rounded_full()
-                    .when(t_active, |el| el.bg(select_hi))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .font_family(FONT_DISPLAY)
-                    .text_size(px(14.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(if t_active { accent_hi } else { ink })
-                    .hover(move |s| s.bg(if t_active { select_hi } else { hover_bg }))
-                    .active(|s| s.rounded(px(10.0)))
-                    .orbit_tooltip_side(
-                        TooltipSide::Top,
-                        if text_open {
-                            "Back to list & block tools"
-                        } else {
-                            "Text formatting"
-                        },
-                    )
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.fmt_text_open = !this.fmt_text_open;
-                        cx.notify();
-                    }))
-                    .child(if text_open {
-                        orbit_icon("close", 15.0, accent_hi)
+            let t_active = text_open || active_fmt.any_text_style();
+            let t_btn = div()
+                .id("c-fmt-text-toggle")
+                .w(px(34.0))
+                .h(px(34.0))
+                .rounded_full()
+                .when(t_active, |el| el.bg(select_hi))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .font_family(FONT_DISPLAY)
+                .text_size(px(14.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(if t_active { accent_hi } else { ink })
+                .hover(move |s| s.bg(if t_active { select_hi } else { hover_bg }))
+                .active(|s| s.rounded(px(10.0)))
+                .orbit_tooltip_side(
+                    TooltipSide::Top,
+                    if text_open {
+                        "Back to list & block tools"
                     } else {
-                        div().child("T").into_any_element()
-                    });
+                        "Text formatting"
+                    },
+                )
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.fmt_text_open = !this.fmt_text_open;
+                    cx.notify();
+                }))
+                .child(if text_open {
+                    orbit_icon("close", 15.0, accent_hi)
+                } else {
+                    div().child("T").into_any_element()
+                });
 
-                let mut tools_row = div()
-                    .id(("c-fmt-page", usize::from(text_open)))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.0));
+            let mut tools_row = div()
+                .id(("c-fmt-page", usize::from(text_open)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0));
 
-                for (idx, (action, icon_name, text_label, tip)) in tools.iter().copied().enumerate()
-                {
-                    let is_on = active_fmt.is_active(action);
-                    let ed = self.body_editor.clone();
-                    let st = self.store.clone();
-                    let fg = if is_on { accent_hi } else { ink };
-                    tools_row = tools_row.child(
-                        div()
-                            .id(("c-fmt-btn", idx + if text_open { 100 } else { 0 }))
-                            .w(px(34.0))
-                            .h(px(34.0))
-                            .rounded_full()
-                            .when(is_on, |el| el.bg(select_hi))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .font_family(FONT_DISPLAY)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .hover(move |s| s.bg(if is_on { select_hi } else { hover_bg }))
-                            .active(|s| s.rounded(px(9.0)))
-                            .orbit_tooltip_side(TooltipSide::Top, tip)
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, window, cx| {
-                                apply_format_action(action, &ed, &st, window, cx);
-                            })
-                            .when_some(icon_name, |el, ic| el.child(orbit_icon(ic, 16.0, fg)))
-                            .when_some(text_label, ParentElement::child),
-                    );
-                }
+            for (idx, (action, icon_name, text_label, tip)) in tools.iter().copied().enumerate() {
+                let is_on = active_fmt.is_active(action);
+                let ed = self.body_editor.clone();
+                let st = self.store.clone();
+                let fg = if is_on { accent_hi } else { ink };
+                tools_row = tools_row.child(
+                    div()
+                        .id(("c-fmt-btn", idx + if text_open { 100 } else { 0 }))
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded_full()
+                        .when(is_on, |el| el.bg(select_hi))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .font_family(FONT_DISPLAY)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .hover(move |s| s.bg(if is_on { select_hi } else { hover_bg }))
+                        .active(|s| s.rounded(px(9.0)))
+                        .orbit_tooltip_side(TooltipSide::Top, tip)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            apply_format_action(action, &ed, &st, window, cx);
+                        })
+                        .when_some(icon_name, |el, ic| el.child(orbit_icon(ic, 16.0, fg)))
+                        .when_some(text_label, ParentElement::child),
+                );
+            }
 
-                if !text_open {
-                    let ed_img = self.body_editor.clone();
-                    let st_img = self.store.clone();
-                    tools_row = tools_row.child(
-                        div()
-                            .id("c-fmt-btn-image")
-                            .w(px(34.0))
-                            .h(px(34.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .active(|s| s.rounded(px(9.0)))
-                            .orbit_tooltip_side(TooltipSide::Top, "Attach image")
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, window, cx| {
-                                pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
-                            })
-                            .child(orbit_icon("image", 16.0, ink)),
-                    );
-                }
+            if !text_open {
+                let ed_img = self.body_editor.clone();
+                let st_img = self.store.clone();
+                tools_row = tools_row.child(
+                    div()
+                        .id("c-fmt-btn-image")
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(|s| s.rounded(px(9.0)))
+                        .orbit_tooltip_side(TooltipSide::Top, "Attach image")
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
+                        })
+                        .child(orbit_icon("image", 16.0, ink)),
+                );
+            }
 
-                let pill = div()
-                    .p(px(5.0))
-                    .rounded_full()
-                    .bg(theme.soft)
-                    .border_1()
-                    .border_color(theme.frame)
-                    .shadow_md()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.0))
-                    .child(t_btn)
-                    .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(theme.line))
-                    .child(tools_row.with_animation(
-                        ("c-fmt-anim", usize::from(text_open)),
-                        entrance(165),
-                        |el, t| el.opacity(t).relative().left(px(5.0 * (1.0 - t))),
-                    ));
+            let pill = div()
+                .p(px(5.0))
+                .rounded_full()
+                .bg(theme.soft)
+                .border_1()
+                .border_color(theme.frame)
+                .shadow_md()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .child(t_btn)
+                .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(theme.line))
+                .child(tools_row.with_animation(
+                    ("c-fmt-anim", usize::from(text_open)),
+                    entrance(165),
+                    |el, t| el.opacity(t).relative().left(px(5.0 * (1.0 - t))),
+                ));
 
-                div()
-                    .absolute()
-                    .bottom(px(12.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(pill)
-                    .into_any_element()
-            })
-        };
+            div()
+                .absolute()
+                .bottom(px(12.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(pill)
+                .into_any_element()
+        });
 
         div()
             .flex_1()
@@ -2038,49 +1984,13 @@ impl CompactView {
             .flex_col()
             .child(editor_top_bar)
             .when_some(edit_title_header, ParentElement::child)
-            .child(reveal(("editor-mode", mode as usize), body_area))
+            .child(reveal(
+                ("editor-mode", mode as usize),
+                body_area,
+                self.page_entrance,
+            ))
             .when_some(floating_bar, ParentElement::child)
             .into_any_element()
-    }
-
-    fn new_note_controls(
-        &mut self,
-        in_note_editor: bool,
-        theme: &OrbitTheme,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> (Option<AnyElement>, Option<AnyElement>) {
-        let state = self.store.read(cx);
-        let empty = state.empty_collection();
-        let menu_open = state.dialog == Some(ActiveDialog::NewNoteMenu);
-        let show_fab = !in_note_editor
-            && !state.multi_mode
-            && state.nav == NavDestination::Notes
-            && state.tab == NoteTab::Active
-            && (empty || !state.notes.is_empty());
-        let mut create = None;
-        let fab = if show_fab {
-            let time = self.fab.advance(menu_open, 280, window, cx);
-            let mut spec =
-                build_new_note_morph_spec(&self.store, theme, menu_open, time, state.in_vault);
-            if empty {
-                spec.direction = MorphDirection::Down;
-                let anchor = &self.modal_inputs.menus.new_note;
-                let layer = render_anchored_morph_overlay(&spec, anchor, true, 22.0, theme);
-                create = Some(render_anchored_morph_rest(&spec, anchor, layer.is_some()));
-                layer
-            } else {
-                Some(
-                    render_floating_morph_button(&spec, 164.0, 13.0, 14.0, 22.0, theme)
-                        .into_any_element(),
-                )
-            }
-        } else {
-            self.fab = Transition::default();
-            None
-        };
-
-        (create, fab)
     }
 }
 
@@ -2088,21 +1998,26 @@ impl Render for CompactView {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inputs_from_store(window, cx);
+        if let Some(resolver) = super::resolver(&self.store, true, window, &self.focus_handle, cx) {
+            self.middle_scroll = None;
+            self.modal_inputs.menus.dismiss_immediately();
+            self.page_entrance = SpringPlayback::Completed;
+            return resolver;
+        }
 
-        let (theme, nav, compact_editing, active_note, active_dialog, editor_mode, smooth_typing) = {
+        let (theme, nav, document_open, active_note, active_dialog, editor_mode, smooth_typing) = {
             let s = self.store.read(cx);
             (
                 s.theme(),
                 s.nav,
-                s.compact_editing,
+                s.document_open(),
                 s.active_note.clone(),
                 s.dialog.clone(),
                 s.editor_mode,
                 s.settings.smooth_typing,
             )
         };
-        let in_note_editor =
-            compact_editing && active_note.is_some() && nav == NavDestination::Notes;
+        let in_note_editor = document_open && active_note.is_some() && nav == NavDestination::Notes;
         sync_smooth_caret_theme(
             smooth_typing && in_note_editor,
             &self.body_editor,
@@ -2112,42 +2027,25 @@ impl Render for CompactView {
             window,
             cx,
         );
-        self.modal_inputs
-            .advance_peer_sync(active_dialog.as_ref(), window, cx);
 
-        let empty = self.store.read(cx).empty_collection();
-        let (create, fab) = self.new_note_controls(in_note_editor, &theme, window, cx);
-
+        let fab = (nav == NavDestination::Notes
+            && !in_note_editor
+            && !self.store.read(cx).empty_collection())
+        .then(|| super::collection_action(&self.store, &theme, true, cx))
+        .flatten()
+        .map(|btn| {
+            div()
+                .absolute()
+                .bottom(px(14.))
+                .right(px(14.))
+                .rounded(px(18.))
+                .shadow_md()
+                .child(btn)
+        });
         let content: AnyElement = match nav {
             NavDestination::Notes => {
                 if in_note_editor && let Some(ref note) = active_note {
                     self.render_compact_editor(note, &theme, window, cx)
-                } else if empty {
-                    let state = self.store.read(cx);
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(empty_notes(&self.store, &theme, cx, create))
-                        .when(state.tab == NoteTab::Active, |row| {
-                            row.child(
-                                div()
-                                    .mb(px(18.0))
-                                    .child(archive_button(
-                                        &self.store,
-                                        state.tab,
-                                        state.in_vault,
-                                        &theme,
-                                    ))
-                                    .with_animation(
-                                        ("compact-empty-archive", usize::from(state.in_vault)),
-                                        entrance(230),
-                                        |el, t| el.relative().top(px(12.0 * (1.0 - t))).opacity(t),
-                                    ),
-                            )
-                        })
-                        .into_any_element()
                 } else {
                     self.render_home(&theme, window, cx)
                 }
@@ -2173,6 +2071,7 @@ impl Render for CompactView {
         let top_bar = (!in_note_editor).then(|| self.render_top_bar(&theme, window, cx));
 
         let tooltip_overlay = render_orbit_tooltip(&theme, active_dialog.is_some(), window, cx);
+        let playback = std::mem::take(&mut self.page_entrance);
 
         div()
             .id("aeronote-compact-root")
@@ -2205,8 +2104,13 @@ impl Render for CompactView {
                     }
                 },
                 content,
+                playback,
             ))
             .when_some(fab, ParentElement::child)
+            .when_some(
+                render_toast(&self.store, &theme, true, cx),
+                ParentElement::child,
+            )
             .when_some(
                 render_active_dialog(
                     &self.store,
@@ -2218,83 +2122,11 @@ impl Render for CompactView {
                 ),
                 ParentElement::child,
             )
-            .when_some(
-                render_toast(&self.store, &theme, true, cx),
-                ParentElement::child,
-            )
             .when_some(self.middle_scroll.as_ref(), |el, scroll| {
                 el.child(scroll.overlay(&theme, cx))
             })
             .when_some(tooltip_overlay, ParentElement::child)
-    }
-}
-
-fn build_new_note_morph_spec(
-    store: &Entity<AppStore>,
-    theme: &OrbitTheme,
-    open: bool,
-    time: f32,
-    private: bool,
-) -> MorphingSplitButtonSpec {
-    let st_create = store.clone();
-    let st_toggle = store.clone();
-    let st_dismiss = store.clone();
-    let st_check = store.clone();
-    let st_alt = store.clone();
-
-    MorphingSplitButtonSpec {
-        primary_id: SharedString::from("compact-fab-new"),
-        toggle_id: SharedString::from("compact-fab-menu"),
-        primary_icon: "plus",
-        primary_label: Some(SharedString::from("New note")),
-        primary_tooltip: None,
-        height: 44.0,
-        expanded_width: 208.0,
-        direction: MorphDirection::Up,
-        open,
-        time,
-        bg: theme.accent,
-        hover_bg: theme.accent_hover,
-        fg: theme.on_accent,
-        on_primary: Rc::new(move |_, cx| {
-            st_create.update(cx, |s, cx| s.create_note(s.in_vault, false, cx));
-        }),
-        on_toggle: Rc::new(move |_, cx| {
-            if open {
-                st_toggle.update(cx, AppStore::close_dialog);
-            } else {
-                st_toggle.update(cx, |s, cx| s.open_dialog(ActiveDialog::NewNoteMenu, cx));
-            }
-        }),
-        on_dismiss: Rc::new(move |_, cx| {
-            st_dismiss.update(cx, AppStore::close_dialog);
-        }),
-        items: vec![
-            MorphMenuItem {
-                id: SharedString::from("menu-new-checklist"),
-                icon: "tasks",
-                label: SharedString::from("New checklist"),
-                fg_override: None,
-                hover_override: None,
-                on_click: Rc::new(move |_, cx| {
-                    st_check.update(cx, |s, cx| s.create_note(s.in_vault, true, cx));
-                }),
-            },
-            MorphMenuItem {
-                id: SharedString::from("menu-new-private"),
-                icon: if private { "file" } else { "lock" },
-                label: SharedString::from(if private {
-                    "New regular note"
-                } else {
-                    "New private note"
-                }),
-                fg_override: None,
-                hover_override: None,
-                on_click: Rc::new(move |_, cx| {
-                    st_alt.update(cx, |s, cx| s.create_note(!private, false, cx));
-                }),
-            },
-        ],
+            .into_any_element()
     }
 }
 

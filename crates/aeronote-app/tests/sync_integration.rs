@@ -900,7 +900,7 @@ async fn resolve_inline(private: bool) {
     let merged = view.assemble(&[vec![true, true]]);
     assert_eq!(merged, "Intro\nphone\ndesktop\nEnd");
     pair.desk
-        .resolve_note_conflicts(id, merged.clone())
+        .resolve_note_conflicts(id, &view.revision, merged.clone())
         .expect("resolve");
     sync(&pair.phone, &pair.desk).await;
     sync(&pair.desk, &pair.phone).await;
@@ -935,4 +935,281 @@ async fn public_inline_resolution_syncs_both_edits_and_tag_union() {
 #[tokio::test]
 async fn private_inline_resolution_syncs_both_edits_and_tag_union() {
     resolve_inline(true).await;
+}
+
+#[tokio::test]
+async fn stale_save_after_sync_is_rejected() {
+    for private in [false, true] {
+        let pair = Pair::new().await;
+        let (id, _) = overlapping_edits(&pair, private).await;
+        let desk_view = pair.desk.inline_conflict_view(id).expect("desk view");
+        let phone_view = pair.phone.inline_conflict_view(id).expect("phone view");
+        let desk_merged = desk_view.assemble(&[vec![true, true]]);
+        let phone_merged = phone_view.assemble(&[vec![false, true]]);
+
+        pair.desk
+            .resolve_note_conflicts(id, &desk_view.revision, desk_merged.clone())
+            .expect("first save");
+        sync(&pair.phone, &pair.desk).await;
+
+        assert_eq!(pair.phone.list_conflicts().expect("conflicts").len(), 0);
+        assert_eq!(
+            pair.phone.get_note(id).expect("phone note").body.trim_end(),
+            desk_merged
+        );
+        assert!(matches!(
+            pair.phone
+                .resolve_note_conflicts(id, &phone_view.revision, phone_merged),
+            Err(DomainError::OptimisticLockFailed { .. })
+        ));
+        sync(&pair.desk, &pair.phone).await;
+        assert_eq!(
+            pair.desk.get_note(id).expect("desk note").body.trim_end(),
+            desk_merged
+        );
+        pair.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn matching_a_copy_manually_clears_the_conflict() {
+    for private in [false, true] {
+        let pair = Pair::new().await;
+        let (id, copy_id) = overlapping_edits(&pair, private).await;
+        let matched = pair.desk.get_note(copy_id).expect("conflict copy").body;
+        pair.desk.update_note(edit(id, &matched)).expect("match");
+        sync(&pair.phone, &pair.desk).await;
+
+        for device in [&pair.desk, &pair.phone] {
+            assert!(!device.has_conflicts(id).expect("conflict status"));
+            assert_eq!(
+                device
+                    .inline_conflict_view(id)
+                    .expect("view")
+                    .default_selections()
+                    .len(),
+                0
+            );
+            assert!(
+                !device
+                    .list_notes(&NoteFilter {
+                        scope: NoteScopeFilter::AllUnlocked,
+                        ..Default::default()
+                    })
+                    .expect("notes")[0]
+                    .has_conflict
+            );
+        }
+        pair.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn offline_resolutions_preserve_overlapping_edits() {
+    for private in [false, true] {
+        let pair = Pair::new().await;
+        let (id, _) = overlapping_edits(&pair, private).await;
+        let desk_view = pair.desk.inline_conflict_view(id).expect("desk view");
+        let phone_view = pair.phone.inline_conflict_view(id).expect("phone view");
+        let desk_merged = desk_view.assemble(&[vec![true, true]]);
+        let phone_merged = phone_view.assemble(&[vec![false, true]]);
+
+        pair.desk
+            .resolve_note_conflicts(id, &desk_view.revision, desk_merged.clone())
+            .expect("desk save");
+        pair.phone
+            .resolve_note_conflicts(id, &phone_view.revision, phone_merged.clone())
+            .expect("phone save");
+
+        let stats = round(&pair.desk, &pair.phone).await;
+        assert!(stats.conflicts_created > 0);
+        let mut versions = vec![pair.desk.get_note(id).expect("primary").body];
+        for record in pair.desk.list_conflicts().expect("copies") {
+            versions.push(
+                pair.desk
+                    .get_note(record.conflict_note_id)
+                    .expect("copy")
+                    .body,
+            );
+        }
+        for expected in [desk_merged, phone_merged] {
+            assert!(versions.iter().any(|v| v.trim_end() == expected));
+        }
+        pair.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn late_copy_invalidates_review() {
+    let pair = Pair::new().await;
+    let (id, _) = overlapping_edits(&pair, false).await;
+    let view = pair.desk.inline_conflict_view(id).expect("initial view");
+    let merged = view.assemble(&[vec![true, true]]);
+
+    pair.desk
+        .update_note(edit(id, "Intro\nnewer desktop edit\nEnd\n"))
+        .expect("desk edit");
+    pair.phone
+        .update_note(edit(id, "Intro\nnewer phone edit\nEnd\n"))
+        .expect("phone edit");
+
+    let stats = round(&pair.desk, &pair.phone).await;
+    let copy_count = pair.desk.list_conflicts().expect("conflicts").len();
+    let saved = pair
+        .desk
+        .resolve_note_conflicts(id, &view.revision, merged)
+        .is_ok();
+    assert!(stats.conflicts_created > 0 && copy_count > view.conflict_note_ids.len());
+    assert!(!saved);
+    assert_eq!(
+        pair.desk.list_conflicts().expect("copies").len(),
+        copy_count
+    );
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn primary_edit_invalidates_review() {
+    let pair = Pair::new().await;
+    let (id, _) = overlapping_edits(&pair, false).await;
+    let view = pair.desk.inline_conflict_view(id).expect("initial view");
+    let merged = view.assemble(&[vec![true, true]]);
+
+    pair.phone
+        .update_note(edit(id, "Intro\nnewer phone edit\nEnd\n"))
+        .expect("phone edit");
+    sync(&pair.desk, &pair.phone).await;
+    assert!(
+        pair.desk
+            .get_note(id)
+            .expect("updated note")
+            .body
+            .contains("newer phone edit")
+    );
+
+    let copy_count = pair.desk.list_conflicts().expect("conflicts").len();
+    let saved = pair
+        .desk
+        .resolve_note_conflicts(id, &view.revision, merged)
+        .is_ok();
+    assert_eq!(copy_count, view.conflict_note_ids.len());
+    assert!(!saved);
+    pair.stop().await;
+}
+
+#[test]
+fn archive_and_trash_undo_recheck_each_note() {
+    use aeronote_app::NoteAction::{Archive, EmptyArchive, Trash, Unarchive};
+
+    let dir = tempfile::tempdir().expect("vault");
+    let engine = open(dir.path(), DeviceKind::Desktop, false);
+    let first_id = create(&engine, "Same", "first").id();
+    let second_id = create(&engine, "Same", "second").id();
+    engine.toggle_pin(first_id).expect("pin");
+
+    let archived = engine.apply_note_action(&[first_id, second_id], Archive, false);
+    assert_eq!(archived.count(), 2);
+    assert!(!engine.get_note(first_id).expect("first").frontmatter.pinned);
+    assert_eq!(engine.undo_note_action(&archived), 2);
+    assert!(engine.get_note(first_id).expect("first").frontmatter.pinned);
+    assert!(
+        !engine
+            .get_note(second_id)
+            .expect("second")
+            .frontmatter
+            .pinned
+    );
+
+    let stale = engine.apply_note_action(&[first_id, second_id], Archive, false);
+    engine
+        .update_note(edit(second_id, "later"))
+        .expect("later edit");
+    let _ = engine.apply_note_action(&[first_id], Unarchive, false);
+    assert!(!engine.get_note(first_id).expect("first").frontmatter.pinned);
+    assert_eq!(engine.undo_note_action(&stale), 0);
+
+    let emptied = engine.apply_note_action(&[first_id, second_id], EmptyArchive, false);
+    assert_eq!((emptied.count(), emptied.skipped), (1, 1));
+    let _ = engine.apply_note_action(&[first_id], Trash, false);
+    assert_eq!(engine.undo_note_action(&emptied), 1);
+    assert_eq!(engine.undo_note_action(&emptied), 0);
+
+    let notes = engine.list_notes(&NoteFilter::default()).expect("notes");
+    assert_eq!(notes.len(), 1);
+    assert_ne!(notes[0].id, second_id);
+    assert_eq!(
+        engine.get_note(notes[0].id).expect("restored").body.trim(),
+        "later"
+    );
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn private_conflicts_follow_the_current_mcp_session_permission() {
+    let pair = Pair::new().await;
+    let (id, copy) = overlapping_edits(&pair, true).await;
+    let agent = pair.desk.for_agent();
+    assert_eq!(agent.list_conflicts().expect("public only"), Vec::new());
+    assert!(matches!(
+        agent.resolve_conflict(copy, ConflictResolution::KeepLocal),
+        Err(DomainError::AccessDenied(_))
+    ));
+    pair.desk
+        .set_mcp_private_vault_access(true)
+        .expect("grant session");
+    assert_eq!(agent.list_conflicts().expect("allowed").len(), 1);
+    pair.desk
+        .set_mcp_private_vault_access(false)
+        .expect("revoke");
+    assert_eq!(agent.list_conflicts().expect("revoked"), Vec::new());
+    assert!(matches!(
+        agent.resolve_conflict(copy, ConflictResolution::KeepRemote),
+        Err(DomainError::AccessDenied(_))
+    ));
+    let review = pair
+        .desk
+        .inline_conflict_view(id)
+        .expect("still unresolved");
+    assert_eq!(review.conflict_note_ids, [copy]);
+    assert!(pair.desk.lock_vault());
+    assert!(
+        pair.desk
+            .resolve_note_conflicts(id, &review.revision, "late".into())
+            .is_err()
+    );
+    pair.desk.unlock_vault("1234").expect("unlock");
+    assert!(pair.desk.has_conflicts(id).expect("preserved"));
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn unreadable_copy_blocks_resolution_and_a_review_can_only_be_saved_once() {
+    let pair = Pair::new().await;
+    let (id, copy) = overlapping_edits(&pair, false).await;
+    let engine = &pair.desk;
+    let review = engine.inline_conflict_view(id).expect("review");
+    let path = engine
+        .vault_path()
+        .join(engine.get_note(copy).expect("copy").filename);
+    let bytes = std::fs::read(&path).expect("copy bytes");
+    std::fs::write(&path, [0xff]).expect("unreadable markdown");
+    assert!(matches!(
+        engine.resolve_note_conflicts(id, &review.revision, "invalid".into()),
+        Err(DomainError::StorageFailure(_))
+    ));
+    assert_eq!(
+        engine.get_note(id).expect("untouched").body,
+        "Intro\nphone\nEnd\n"
+    );
+    assert_eq!(std::fs::read(&path).expect("still present"), [0xff]);
+    std::fs::write(path, bytes).expect("repair");
+    engine
+        .resolve_note_conflicts(id, &review.revision, "first".into())
+        .expect("first save");
+    assert!(matches!(
+        engine.resolve_note_conflicts(id, &review.revision, "second".into()),
+        Err(DomainError::OptimisticLockFailed { .. })
+    ));
+    assert_eq!(engine.get_note(id).expect("saved").body.trim_end(), "first");
+    pair.stop().await;
 }

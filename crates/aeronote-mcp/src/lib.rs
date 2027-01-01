@@ -242,6 +242,14 @@ mod tests {
 
         // Verify live audit ring buffer recorded invocations
         let audit = engine.recent_mcp_audit(16);
+        assert!(audit.iter().any(|entry| entry.tool == "create_note"
+            && entry.target.as_deref() == Some("MCP Integration Note")));
+        assert!(
+            audit
+                .iter()
+                .filter(|entry| entry.tool == "search_notes")
+                .all(|entry| entry.target.is_none())
+        );
         for action in [
             "create_note",
             "patch_note",
@@ -333,6 +341,17 @@ mod tests {
             .read_resource(resource())
             .await
             .expect("opted-in resource");
+        let audit = engine.recent_mcp_audit(16);
+        assert!(
+            audit
+                .iter()
+                .any(|entry| entry.tool == "read_note" && entry.success)
+        );
+        assert!(audit.iter().all(|entry| entry.target.is_none()));
+        assert!(audit.iter().any(|entry| entry.outcome == "access_denied"));
+        assert!(audit.iter().any(|entry| entry.tool == "list_notes"
+            && entry.outcome == "private_access_denied"
+            && !entry.success));
         assert!(engine.lock_vault());
         assert_denied(client.call_tool(read()).await.expect_err("revoked"));
         assert_denied(

@@ -59,7 +59,13 @@ pub(super) fn entrance(duration_ms: u64) -> Animation {
     Animation::new(Duration::from_millis(duration_ms)).with_easing(|t| 1.0 - (1.0 - t).powi(3))
 }
 
-pub(super) fn reveal(id: impl Into<ElementId>, content: AnyElement) -> impl IntoElement {
+/// Only animate a new destination. A resolver temporarily replaces the entire
+/// workspace, so its original page, note and editor must remount fully visible.
+pub(super) fn reveal(
+    id: impl Into<ElementId>,
+    content: AnyElement,
+    playback: SpringPlayback,
+) -> impl IntoElement {
     div()
         .flex_1()
         .min_h_0()
@@ -68,9 +74,14 @@ pub(super) fn reveal(id: impl Into<ElementId>, content: AnyElement) -> impl Into
         .flex_col()
         .relative()
         .child(content)
-        .with_animation(id, entrance(220), |el, t| {
-            el.opacity(t).left(px(8.0 * (1.0 - t)))
-        })
+        .with_spring(
+            id,
+            SpringAnimation::new(SpringConfig::new(1024., 64., 1.))
+                .to(true)
+                .from(false)
+                .playback(playback),
+            |el, phase| el.opacity(phase.0).left(px(8.0 * (1.0 - phase.0))),
+        )
 }
 
 /// Keep the hit area fixed while the corners respond to the pointer.
@@ -103,8 +114,7 @@ impl RenderOnce for NoteCard {
 /// Click callback shared by expressive icon controls.
 pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Material 3 Expressive circular icon button that smoothly spring-morphs its corners
-/// and background tint on hover and press.
+/// Circular icon button that morphs its corners and background tint on hover and press.
 #[derive(IntoElement)]
 pub(super) struct ExpressiveIconButton {
     pub id: ElementId,
@@ -178,9 +188,8 @@ impl RenderOnce for ExpressiveIconButton {
     }
 }
 
-/// Material 3 Expressive icon toggle button (Compact top bar & Expanded navigation rail):
-/// smoothly spring-morphs circle ↔ expressive squircle and blends background & icon colors
-/// on selection, while keeping hover and press states responsive and tactile.
+/// Icon toggle button for the Compact top bar and Expanded navigation rail.
+/// Morphs between a circle and rounded square on selection while blending colors.
 #[derive(IntoElement)]
 pub(super) struct ExpressiveIconToggle {
     pub id: ElementId,
@@ -232,7 +241,8 @@ impl RenderOnce for ExpressiveIconToggle {
         let tip_side = self.tooltip_side;
 
         div()
-            .id(self.id)
+            .id(self.id.clone())
+            .debug_selector(move || self.id.to_string())
             .w(px(self.btn_size))
             .h(px(self.btn_size))
             .flex_none()
@@ -321,10 +331,9 @@ pub(super) struct SearchBarColors {
     pub clear_hover_bg: Hsla,
 }
 
-/// Material 3 Expressive search bar shared by Expanded window and Compact Popover:
-/// spring-morphs corners (full pill ↔ expressive rounded rectangle), blends surface, border,
-/// and search icon accents on hover/focus/active query, hides the shortcut keycap while
-/// focused, and optionally expands smoothly into available header space.
+/// Search bar shared by the Expanded window and Compact popover.
+/// Morphs corners and accents on hover/focus, hides the shortcut hint while focused,
+/// and fills the width assigned by its parent.
 #[derive(IntoElement)]
 pub(super) struct ExpressiveSearchBar {
     pub id: ElementId,
@@ -340,7 +349,6 @@ pub(super) struct ExpressiveSearchBar {
     pub clear_id: &'static str,
     pub on_clear: ClickHandler,
     pub colors: SearchBarColors,
-    pub width_range: Option<(f32, f32)>,
 }
 
 impl RenderOnce for ExpressiveSearchBar {
@@ -352,7 +360,6 @@ impl RenderOnce for ExpressiveSearchBar {
             |_, _| false,
         );
         let hovered = *hover_state.read(cx);
-        let expand_spring_id = ("search-exp", hover_state.entity_id());
         let focus_spring_id = ("search-foc", hover_state.entity_id());
         let hover_spring_id = ("search-hov", hover_state.entity_id());
         let pill_id = ElementId::from((self.id.clone(), "search-pill"));
@@ -360,7 +367,6 @@ impl RenderOnce for ExpressiveSearchBar {
         let pill_r = self.height * 0.5;
         let hover_r = (pill_r - 3.5).max(12.0);
         let focus_r = (self.height * 0.31).round().clamp(11.0, 14.0);
-        let expanded = self.focused || self.has_query;
         let focused = self.focused;
         let has_query = self.has_query;
         let height = self.height;
@@ -375,7 +381,7 @@ impl RenderOnce for ExpressiveSearchBar {
         let on_clear = self.on_clear;
         let debug_selector = self.debug_selector;
 
-        let inner = div().w_full().with_spring(
+        div().w_full().with_spring(
             focus_spring_id,
             SpringAnimation::new(SpringConfig::new(720.0, 44.0, 1.0)).to(focused),
             move |wrap, foc_phase| {
@@ -500,24 +506,7 @@ impl RenderOnce for ExpressiveSearchBar {
                         ),
                 )
             },
-        );
-
-        if let Some((rest_w, expand_w)) = self.width_range {
-            div()
-                .max_w_full()
-                .with_spring(
-                    expand_spring_id,
-                    SpringAnimation::new(SpringConfig::new(560.0, 38.0, 1.0)).to(expanded),
-                    move |el, phase| {
-                        let p = phase.0.clamp(0.0, 1.04);
-                        el.w(px(rest_w + (expand_w - rest_w) * p))
-                    },
-                )
-                .child(inner)
-                .into_any_element()
-        } else {
-            div().w_full().child(inner).into_any_element()
-        }
+        )
     }
 }
 
@@ -548,9 +537,8 @@ pub(super) fn scrollbar(
         })
 }
 
-/// Keep wheel momentum local to the viewport, paired with Hadal's custom draggable
-/// scrollbar and middle-click auto-scrolling. Precise trackpad and touch input
-/// already arrive in pixels, so pass those offsets through without interpolation.
+/// Smooth vertical wheel scrolling with a custom draggable scrollbar and middle-click
+/// auto-scroll. Pixel-precise trackpad and touch input pass through directly.
 #[derive(IntoElement)]
 pub(super) struct SmoothScroll {
     pane: Stateful<Div>,
@@ -593,6 +581,7 @@ impl SmoothScroll {
 #[derive(Clone)]
 struct Wheel {
     handle: ScrollHandle,
+    last_y: Rc<Cell<Pixels>>,
     target: Rc<Cell<Option<Pixels>>>,
 }
 
@@ -623,6 +612,7 @@ impl RenderOnce for SmoothScroll {
         let retained = self.retained;
         let wheel = window.use_keyed_state(id, cx, |_, _| Wheel {
             handle: retained.clone().unwrap_or_default(),
+            last_y: Rc::default(),
             target: Rc::default(),
         });
         let direct = {
@@ -631,12 +621,25 @@ impl RenderOnce for SmoothScroll {
                 Wheel {
                     handle: handle.clone(),
                     target: current.target.clone(),
+                    last_y: current.last_y.clone(),
                 }
             } else {
                 current.clone()
             }
         };
         let handle = direct.handle.clone();
+        let last_y = direct.last_y.clone();
+        let current_y = handle.offset().y;
+        // A programmatic reveal or a shorter layout can move the viewport after
+        // prepaint. A stale wheel destination must not snap it back on the next frame.
+        if (current_y - last_y.get()).abs() > px(0.5)
+            || direct
+                .target
+                .get()
+                .is_some_and(|y| (current_y - y).abs() <= px(0.25))
+        {
+            direct.target.set(None);
+        }
         let target = direct.target.get();
         let playback = if target.is_some() {
             SpringPlayback::Running
@@ -660,6 +663,7 @@ impl RenderOnce for SmoothScroll {
                 let mut visible = handle.offset();
                 visible.y = position;
                 handle.set_offset(visible);
+                last_y.set(position);
                 pane.on_scroll(move |event, _, cx| {
                     // GPUI applies the native scroll before bubbling to this handler.
                     // Queue that displacement against the destination, not the last frame.

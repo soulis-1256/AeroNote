@@ -8,7 +8,7 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
 
 ## 1. Core Principles
 
-1. **Markdown files are the source of truth.** Regular notes are plain UTF-8 `.md` files with YAML frontmatter. SQLite (`index.db`) is strictly a disposable derived cache that can be deleted and rebuilt from disk without data loss.
+1. **Markdown files are the source of truth.** Regular notes are plain UTF-8 `.md` files with YAML frontmatter. SQLite (`index.db`) is a disposable derived cache that can be deleted and rebuilt from disk without data loss.
 2. **Hexagonal crate boundaries.** Dependencies flow inward toward `aeronote-domain`. Core crates never import UI toolkits, FFI bindings, or platform tray/Android APIs.
 3. **One engine everywhere.** Storage, FTS5 search, Private Vault encryption, and LAN sync live exclusively in Rust (`AeroNoteEngine`). Desktop, Android, CLI, and MCP are thin adapters - zero sync or crypto logic is duplicated in Kotlin.
 4. **No opaque CRDT blobs.** Notes sync as discrete files using BLAKE3 hashes, Hybrid Logical Clocks (HLC), and deterministic 3-way line merging (`diffy`) with explicit conflict copies rather than silent overwrites.
@@ -40,7 +40,7 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
                                                  │
                                         ┌────────┴────────┐
                                         │  apps/android   │
-                                        │ Compose M3 Exp. │
+                                        │ Jetpack Compose │
                                         └─────────────────┘
 ```
 
@@ -55,7 +55,7 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
 | `aeronote-update` | GitHub release checks and SHA-256-verified downloads shared by Desktop and Android (via UniFFI), isolated from the note engine and sync stack. |
 | `aeronote-ffi` | Async UniFFI bindings bridging `AeroNoteEngine` to Android Kotlin (`suspend` functions + event callbacks). |
 | `apps/desktop` | GPUI desktop app (Compact Tray Popover + Expanded window), `gpui-tray`, Hyprland window rules, Dux Matugen theme sync, CLI (`toggle`, `mcp`). |
-| `apps/android` | Kotlin + Jetpack Compose + Material 3 Expressive (`1.5.0`), home-screen widget, `BiometricPrompt` + `AndroidKeyStore`, CameraX QR pairing, `MulticastLock`. |
+| `apps/android` | Kotlin + Jetpack Compose (Material 3 `1.5.0`), home-screen widget, `BiometricPrompt` + `AndroidKeyStore`, CameraX QR pairing, `MulticastLock`. |
 
 ---
 
@@ -73,7 +73,7 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
 - Every device has a persistent Ed25519 `EndpointId` (`device.toml`). Incoming sync connections from unpaired peers are rejected before reading application frames.
 - Paired devices exchange compact `postcard` manifests (`NoteId`, BLAKE3 hash, HLC, tombstone flag) over QUIC:
   - One-sided changes fast-forward atomically.
-  - Concurrent public edits merge frontmatter per-field (set union for tags) and run 3-way line merge (`diffy`). Overlapping line conflicts preserve local text, create an explicit conflict sibling, and surface an A/B side-by-side resolver in Desktop and Android.
+  - Concurrent public edits merge frontmatter per-field (set union for tags) and run 3-way line merge (`diffy`). Overlapping line conflicts preserve local text, create an explicit conflict sibling, and show the differing sections inline on Desktop and Android.
   - Private `.md.enc` files sync as opaque ciphertext without requiring either device to unlock its vault.
 
 ---
@@ -82,16 +82,16 @@ For concrete file schemas, cryptographic parameters, sync wire framing, MCP tool
 
 ### Dual-Mode Desktop Surfaces (GPUI)
 
-Both surfaces share a single `Entity<AppStore>` so active note, caret/scroll state, unsaved edits, and search query carry seamlessly across Expand ↔ Collapse:
+Both windows share a single `Entity<AppStore>`. `NotesActivity` tracks whether the user is browsing the list, editing an open document, or multi-selecting cards, so an automatically highlighted card in Expanded doesn't force Compact into the editor. Switching between Compact and Expanded hands off the live search, title, and body inputs directly to the new window, preserving cursor position and undo history. Active, Archived, and filtered views each keep their own Compact list and Expanded shelf scroll handles, and switching between regular and private notes resets them.
 
 - **Compact Tray Popover (`396 × 550 px`):** Anchored beside the system tray (`gpui-tray` via StatusNotifierItem on Linux, `Shell_NotifyIconW` on Windows). The system tray icon dynamically tints from `theme.accent` on Dark/Light and Dux Matugen updates.
-- **Expanded Window (`1080 × 700 px`, resizable):** Pinned left navigation rail (`74 px`), pinned top horizontal Notes Shelf (real `.overflow_x_scroll()` viewport with smooth wheel/trackpad momentum and a custom slim horizontal scrollbar on overflow), pinned left Inspector column, and body-only vertical Markdown scrolling.
+- **Expanded Window (`1080 × 700 px`, resizable):** Pinned left navigation rail (`74 px`), pinned top horizontal Notes Shelf (`.overflow_x_scroll()` viewport with smooth wheel/trackpad momentum and a slim horizontal scrollbar on overflow), pinned left Inspector column, and body-only vertical Markdown scrolling.
 - **Unified Card Anatomy:** Compact, Expanded, and Android cards all align titles flush left, place the Lucide `bot-message-square` AI-edited icon + pin/lock + relative time in the top-right meta cluster, and render `#tag` chips (left) + checklist `done/total` counter (right) along the bottom row.
 - **Dux Matugen Sync (Linux):** Polls `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz to tint chrome, buttons, and the tray icon while preserving dynamic OKLCH note card colors. While active, the manual Dark/Light toggle is disabled with an explanatory hover tooltip.
 
 ### Android App
 
-Native Kotlin + Jetpack Compose + Material 3 Expressive (`material3 1.5.0`) backed by `aeronote-ffi` (UniFFI). Shares the same dynamic OKLCH note card colors (preserved even with Android Material You dynamic color), includes a responsive RemoteViews home-screen widget for active public notes, `BiometricPrompt` + `AndroidKeyStore` vault unlock, CameraX QR pairing, and lifecycle-scoped `WifiManager.MulticastLock` management.
+Native Kotlin + Jetpack Compose (`material3 1.5.0`) backed by `aeronote-ffi` (UniFFI). Shares the same dynamic OKLCH note card colors (preserved even with Android Material You dynamic color), includes a responsive RemoteViews home-screen widget for active public notes, `BiometricPrompt` + `AndroidKeyStore` vault unlock, CameraX QR pairing, and lifecycle-scoped `WifiManager.MulticastLock` management.
 
 ### App Updates
 

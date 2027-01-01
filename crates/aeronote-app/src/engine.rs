@@ -152,17 +152,20 @@ pub struct McpAuditEntry {
     pub client: String,
     /// MCP tool or resource name.
     pub tool: String,
-    /// Optional target note ID or filename.
+    /// Short public title, omitted for private notes and unsuccessful requests.
     pub target: Option<String>,
     /// UTC timestamp of invocation.
     pub timestamp: DateTime<Utc>,
-    /// Outcome summary (e.g. `ok (5 results)` or `denied: vault locked`).
+    /// Outcome code safe for display logic. Never contains raw error details.
     pub outcome: String,
     /// Whether the call succeeded.
     pub success: bool,
 }
 
 pub(crate) struct EngineInner {
+    // Serializes note writes across UI edits, watcher reloads, MCP calls, LAN sync,
+    // and conflict resolution. Reentrant so compound commands can call guarded helpers.
+    pub(crate) writes: parking_lot::ReentrantMutex<()>,
     storage: Arc<VaultStorage>,
     pub(crate) vault: PrivateVaultManager,
     clock: Mutex<HlcClock>,
@@ -227,6 +230,7 @@ impl AeroNoteEngine {
                 sync_task: Mutex::default(),
                 sync_lifecycle: tokio::sync::Mutex::default(),
                 storage,
+                writes: parking_lot::ReentrantMutex::new(()),
                 vault: PrivateVaultManager::new(options.kdf_params),
                 clock: Mutex::new(clock),
                 device: RwLock::new(device),
@@ -246,6 +250,7 @@ impl AeroNoteEngine {
         let initial_hlc = engine.next_hlc();
         let _ = engine.inner.storage.rebuild_index(initial_hlc)?;
 
+        engine.reconcile_conflicts();
         if let Err(e) = engine.clean_trash() {
             warn!("Trash cleanup: {e}");
         }
@@ -594,13 +599,16 @@ impl AeroNoteEngine {
     pub fn setup_vault(&self, pin: &str) -> DomainResult<()> {
         self.inner.vault.setup(&self.inner.storage, pin)?;
         self.record_vault_key_sync_entry()?;
+        self.reconcile_conflicts();
         self.emit(EngineEvent::VaultUnlocked);
         Ok(())
     }
 
     /// Unlocks the Private Vault with `pin`, returning the number of decrypted notes.
     pub fn unlock_vault(&self, pin: &str) -> DomainResult<usize> {
+        let _write = self.inner.writes.lock();
         let count = self.inner.vault.unlock(&self.inner.storage, pin)?;
+        self.reconcile_conflicts();
         self.emit(EngineEvent::VaultUnlocked);
         if let Err(err) = self.clean_trash() {
             warn!("Trash cleanup on unlock: {err}");
@@ -610,7 +618,9 @@ impl AeroNoteEngine {
 
     /// Unlocks the Private Vault using a DEK retrieved from Android BiometricPrompt/Keystore.
     pub fn unlock_vault_with_dek(&self, dek: VaultDek) -> DomainResult<usize> {
+        let _write = self.inner.writes.lock();
         let count = self.inner.vault.unlock_with_dek(&self.inner.storage, dek)?;
+        self.reconcile_conflicts();
         self.emit(EngineEvent::VaultUnlocked);
         if let Err(err) = self.clean_trash() {
             warn!("Trash cleanup on biometric unlock: {err}");
@@ -626,6 +636,7 @@ impl AeroNoteEngine {
     /// Immediately locks the Private Vault, zeroizing the DEK and revoking MCP vault access.
     #[must_use]
     pub fn lock_vault(&self) -> bool {
+        let _write = self.inner.writes.lock();
         if self.is_vault_unlocked()
             && let Err(err) = self.clean_trash()
         {
@@ -680,9 +691,11 @@ impl AeroNoteEngine {
     /// Rebuilds the disposable SQLite FTS5 index from on-disk `.md` files and reloads
     /// any unlocked private notes.
     pub fn rebuild_index(&self) -> DomainResult<usize> {
+        let _write = self.inner.writes.lock();
         let hlc = self.next_hlc();
         let count = self.inner.storage.rebuild_index(hlc)?;
         self.inner.vault.reload_if_unlocked(&self.inner.storage)?;
+        self.reconcile_conflicts();
         self.emit(EngineEvent::IndexRebuilt { count });
         Ok(count)
     }
@@ -743,12 +756,19 @@ impl AeroNoteEngine {
 
     /// Loads a full note by `NoteId` (checks public index first, then unlocked private cache).
     pub fn get_note(&self, id: NoteId) -> DomainResult<Note> {
-        if let Ok(note) = self.inner.storage.load_public(id) {
-            return Ok(note);
+        match self.inner.storage.load_public(id) {
+            Ok(note) => return Ok(note),
+            Err(DomainError::NoteNotFound(_)) => {}
+            Err(err) => return Err(err),
         }
         if self.is_vault_unlocked()
             && let Some(private_note) = self.inner.vault.get_note(id)?
         {
+            if self.agent_write && !self.is_mcp_private_vault_access_allowed() {
+                return Err(DomainError::AccessDenied(
+                    "Private Vault access is disabled".to_owned(),
+                ));
+            }
             return Ok(private_note);
         }
         // Check if this ID exists as a locked private file so callers get VaultLocked instead of NotFound.
@@ -874,6 +894,7 @@ impl AeroNoteEngine {
     /// Strictly a no-op (does not rewrite disk, bump `updated_at`, or advance HLC) when the
     /// requested fields already match the persisted note!
     pub fn update_note(&self, req: UpdateNoteRequest) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(req.id)?;
         if let Some(expected) = req.expected_updated_at
             && note.frontmatter.updated_at.timestamp() != expected.timestamp()
@@ -904,14 +925,14 @@ impl AeroNoteEngine {
             return Ok(note);
         }
         note.frontmatter.updated_at = now_whole_secs();
-        self.persist_note(&mut note)?;
-        self.emit(EngineEvent::NoteUpdated { id: note.id() });
+        self.persist_edit(&mut note)?;
         Ok(note)
     }
 
     /// Syncs a public note's filename and folder (`<slug>.md` vs `archive/<slug>.md`) with its
     /// current title and archive state.
     pub fn sync_public_filename(&self, id: NoteId) -> DomainResult<Option<Note>> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(id)?;
         if note.is_private() {
             return Ok(None);
@@ -1011,6 +1032,7 @@ impl AeroNoteEngine {
 
     /// Appends Markdown text or checklist lines cleanly to the end of an existing note.
     pub fn append_to_note(&self, id: NoteId, text: &str) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(id)?;
         if !note.body.is_empty() && !note.body.ends_with('\n') {
             note.body.push('\n');
@@ -1020,13 +1042,13 @@ impl AeroNoteEngine {
             note.body.push('\n');
         }
         note.frontmatter.updated_at = now_whole_secs();
-        self.persist_note(&mut note)?;
-        self.emit(EngineEvent::NoteUpdated { id: note.id() });
+        self.persist_edit(&mut note)?;
         Ok(note)
     }
 
     /// Applies a targeted search-and-replace or checklist item toggle patch to a note.
     pub fn patch_note(&self, id: NoteId, patch: NotePatch) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(id)?;
         match patch {
             NotePatch::ReplaceText {
@@ -1059,13 +1081,13 @@ impl AeroNoteEngine {
             }
         }
         note.frontmatter.updated_at = now_whole_secs();
-        self.persist_note(&mut note)?;
-        self.emit(EngineEvent::NoteUpdated { id: note.id() });
+        self.persist_edit(&mut note)?;
         Ok(note)
     }
 
     /// Toggles the `done` flag on a note. Archiving automatically clears `pinned`.
     pub fn toggle_done(&self, id: NoteId) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(id)?;
         note.frontmatter.done = !note.frontmatter.done;
         if note.frontmatter.done {
@@ -1079,6 +1101,7 @@ impl AeroNoteEngine {
 
     /// Toggles the `pinned` flag on a note. Archived notes cannot be pinned.
     pub fn toggle_pin(&self, id: NoteId) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(id)?;
         if note.frontmatter.done && !note.frontmatter.pinned {
             return Err(DomainError::InvalidInput(
@@ -1094,6 +1117,7 @@ impl AeroNoteEngine {
 
     /// Adds, removes, or replaces normalized tags on a note.
     pub fn set_tags(&self, id: NoteId, op: TagOperation) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
         let mut note = self.get_note(id)?;
         match op {
             TagOperation::Add { tags } => {
@@ -1117,31 +1141,22 @@ impl AeroNoteEngine {
 
     /// Deletes a note (moves backup to `.aeronote/trash/` and records a sync tombstone).
     pub fn delete_note(&self, id: NoteId) -> DomainResult<()> {
+        self.trash_note(id).map(drop)
+    }
+
+    pub(crate) fn trash_note(&self, id: NoteId) -> DomainResult<String> {
+        let _write = self.inner.writes.lock();
         let hlc = self.next_hlc();
-        if self.inner.storage.load_public(id).is_ok() {
-            self.inner.storage.delete_public(id, hlc)?;
-            self.emit(EngineEvent::NoteDeleted { id });
-            return Ok(());
-        }
-        if self.is_vault_unlocked()
-            && self
-                .inner
+        let key = if self.get_note(id)?.is_private() {
+            self.inner
                 .vault
                 .delete_private_note(&self.inner.storage, id, hlc)?
-        {
-            self.emit(EngineEvent::NoteDeleted { id });
-            return Ok(());
-        }
-        if self
-            .inner
-            .storage
-            .vault_root()
-            .join(format!("private/{id}.md.enc"))
-            .exists()
-        {
-            return Err(DomainError::VaultLocked);
-        }
-        Err(DomainError::NoteNotFound(id.to_string()))
+                .ok_or_else(|| DomainError::NoteNotFound(id.to_string()))?
+        } else {
+            self.inner.storage.trash_public(id, hlc)?
+        };
+        self.emit(EngineEvent::NoteDeleted { id });
+        Ok(key)
     }
 
     /// Lists tag frequencies across the requested scope.
@@ -1169,7 +1184,9 @@ impl AeroNoteEngine {
     /// Lists all unresolved merge conflict pairs (public + unlocked private).
     pub fn list_conflicts(&self) -> DomainResult<Vec<ConflictRecord>> {
         let mut records = self.inner.storage.list_public_conflicts()?;
-        records.extend(self.inner.vault.list_conflicts());
+        if !self.agent_write || self.is_mcp_private_vault_access_allowed() {
+            records.extend(self.inner.vault.list_conflicts());
+        }
         records.sort_by(|a, b| {
             b.detected_at
                 .cmp(&a.detected_at)
@@ -1191,6 +1208,7 @@ impl AeroNoteEngine {
         &self,
         note_id: NoteId,
     ) -> DomainResult<aeronote_sync::InlineConflictView> {
+        let _write = self.inner.writes.lock();
         let primary = self.get_note(note_id)?;
         let mut records: Vec<ConflictRecord> = self
             .list_conflicts()?
@@ -1230,14 +1248,14 @@ impl AeroNoteEngine {
 
         let mut loaded_copies: Vec<(Note, String)> = Vec::new();
         for rec in &records {
-            if let Ok(copy_note) = self.get_note(rec.conflict_note_id) {
-                let label = resolve_conflict_copy_label(
-                    rec.peer_name.as_deref(),
-                    &local_slug,
-                    &paired_peers,
-                );
-                loaded_copies.push((copy_note, label));
+            let copy_note = self.get_note(rec.conflict_note_id)?;
+            if copy_note.frontmatter.conflict_of != Some(note_id) || copy_note.kind != primary.kind
+            {
+                return Err(DomainError::OptimisticLockFailed { id: note_id });
             }
+            let label =
+                resolve_conflict_copy_label(rec.peer_name.as_deref(), &local_slug, &paired_peers);
+            loaded_copies.push((copy_note, label));
         }
 
         let copy_refs: Vec<(&Note, String)> = loaded_copies
@@ -1251,39 +1269,103 @@ impl AeroNoteEngine {
         ))
     }
 
-    /// Saves the assembled merged body onto `note_id`, unions tags from all unresolved conflict
-    /// copies, and deletes every conflict copy attached to `note_id`.
+    /// Commits a merged conflict resolution after verifying that the primary note and
+    /// all reviewed conflict copies still match `revision`.
     pub fn resolve_note_conflicts(
         &self,
         note_id: NoteId,
+        revision: &str,
         merged_content: String,
     ) -> DomainResult<Note> {
+        let _write = self.inner.writes.lock();
+        let current = self.inline_conflict_view(note_id)?;
+        if current.conflict_note_ids.is_empty() || current.revision != revision {
+            return Err(DomainError::OptimisticLockFailed { id: note_id });
+        }
         let mut primary = self.get_note(note_id)?;
-        let records: Vec<ConflictRecord> = self
-            .list_conflicts()?
-            .into_iter()
-            .filter(|c| c.original_note_id == note_id)
-            .collect();
+        primary.body = merged_content;
+        self.finish_merge(&mut primary, &current.conflict_note_ids, true)?;
+        Ok(primary)
+    }
 
-        let mut merged_tags = primary.frontmatter.tags.clone();
-        for rec in &records {
-            if let Ok(copy_note) = self.get_note(rec.conflict_note_id) {
-                merged_tags.extend(copy_note.frontmatter.tags);
+    fn finish_merge(
+        &self,
+        primary: &mut Note,
+        conflict_ids: &[NoteId],
+        save_body: bool,
+    ) -> DomainResult<()> {
+        let mut tags = primary.frontmatter.tags.clone();
+        for &id in conflict_ids {
+            tags.extend(self.get_note(id)?.frontmatter.tags);
+        }
+        let tags = normalize_tags(tags);
+        if save_body || primary.frontmatter.tags != tags {
+            primary.frontmatter.tags = tags;
+            primary.frontmatter.updated_at = now_whole_secs();
+            self.persist_note(primary)?;
+        }
+        self.emit(EngineEvent::NoteUpdated { id: primary.id() });
+        for &conflict_note_id in conflict_ids {
+            self.delete_note(conflict_note_id)?;
+            self.emit(EngineEvent::ConflictResolved { conflict_note_id });
+        }
+        Ok(())
+    }
+
+    /// Retires conflict copies whose body already matches `primary` (after normalizing line
+    /// endings), merging their tags without touching unread or differing copies.
+    fn reconcile_matches(
+        &self,
+        primary: &mut Note,
+        records: &[ConflictRecord],
+    ) -> DomainResult<()> {
+        let primary_body = primary.body.replace("\r\n", "\n");
+        let primary_body = primary_body.trim_end_matches('\n');
+        let mut matched = Vec::new();
+        for record in records
+            .iter()
+            .filter(|r| r.original_note_id == primary.id())
+        {
+            let copy = self.get_note(record.conflict_note_id)?;
+            let copy_body = copy.body.replace("\r\n", "\n");
+            if copy.kind == primary.kind
+                && copy.frontmatter.conflict_of == Some(primary.id())
+                && copy_body.trim_end_matches('\n') == primary_body
+            {
+                matched.push(copy.id());
             }
         }
-        primary.frontmatter.tags = normalize_tags(merged_tags);
-        primary.body = merged_content;
-        primary.frontmatter.updated_at = now_whole_secs();
-        self.persist_note(&mut primary)?;
-
-        for rec in &records {
-            let _ = self.delete_note(rec.conflict_note_id);
-            self.emit(EngineEvent::ConflictResolved {
-                conflict_note_id: rec.conflict_note_id,
-            });
+        if !matched.is_empty() {
+            self.finish_merge(primary, &matched, false)?;
         }
-        self.emit(EngineEvent::NoteUpdated { id: note_id });
-        Ok(primary)
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_conflicts(&self) {
+        let _write = self.inner.writes.lock();
+        let Ok(records) = self.list_conflicts() else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        for r in &records {
+            if seen.insert(r.original_note_id)
+                && let Ok(mut note) = self.get_note(r.original_note_id)
+                && let Err(e) = self.reconcile_matches(&mut note, &records)
+            {
+                warn!("Conflict cleanup failed: {e}");
+            }
+        }
+    }
+
+    fn persist_edit(&self, note: &mut Note) -> DomainResult<()> {
+        self.persist_note(note)?;
+        if let Ok(records) = self.list_conflicts()
+            && let Err(err) = self.reconcile_matches(note, &records)
+        {
+            warn!("Conflict cleanup failed: {err}");
+        }
+        self.emit(EngineEvent::NoteUpdated { id: note.id() });
+        Ok(())
     }
 
     /// Computes a diff-only comparison and non-duplicating merge draft for a conflict copy.
@@ -1323,6 +1405,7 @@ impl AeroNoteEngine {
         conflict_note_id: NoteId,
         resolution: ConflictResolution,
     ) -> DomainResult<Option<Note>> {
+        let _write = self.inner.writes.lock();
         let mut conflict_note = self.get_note(conflict_note_id)?;
         let Some(original_id) = conflict_note.frontmatter.conflict_of else {
             return Err(DomainError::InvalidInput(format!(
@@ -1330,13 +1413,21 @@ impl AeroNoteEngine {
             )));
         };
 
+        // A missing original is an edit-vs-delete conflict. An inaccessible or mismatched
+        // original must never be treated as deleted or replaced with a different scope.
+        let original = match self.get_note(original_id) {
+            Ok(note) if note.kind == conflict_note.kind => Some(note),
+            Ok(_) => return Err(DomainError::OptimisticLockFailed { id: original_id }),
+            Err(DomainError::NoteNotFound(_)) => None,
+            Err(err) => return Err(err),
+        };
         let result = match resolution {
             ConflictResolution::KeepLocal => {
                 self.delete_note(conflict_note_id)?;
-                self.get_note(original_id).ok()
+                original
             }
             ConflictResolution::KeepRemote => {
-                if let Ok(mut original) = self.get_note(original_id) {
+                if let Some(mut original) = original {
                     original.frontmatter.title = conflict_note.frontmatter.title;
                     original.frontmatter.tags = conflict_note.frontmatter.tags;
                     original.frontmatter.done = conflict_note.frontmatter.done;
@@ -1368,7 +1459,8 @@ impl AeroNoteEngine {
                 Some(conflict_note)
             }
             ConflictResolution::Merged { title, content } => {
-                let mut original = self.get_note(original_id)?;
+                let mut original =
+                    original.ok_or_else(|| DomainError::NoteNotFound(original_id.to_string()))?;
                 if let Some(new_title) = title {
                     original.frontmatter.title = new_title;
                 }
@@ -1424,6 +1516,7 @@ impl AeroNoteEngine {
     }
 
     pub(crate) fn persist_note(&self, note: &mut Note) -> DomainResult<()> {
+        let _write = self.inner.writes.lock();
         if self.agent_write {
             note.frontmatter
                 .extra
@@ -1480,6 +1573,7 @@ impl AeroNoteEngine {
     }
 
     fn handle_watched_change(&self, path: &Path) {
+        let _write = self.inner.writes.lock();
         if let Some(rel) = self.inner.storage.relative_vault_path(path) {
             if is_public_attachment_path(&rel) || is_private_attachment_path(&rel) {
                 let hlc = self.next_hlc();
@@ -1506,6 +1600,7 @@ impl AeroNoteEngine {
         let hlc = self.next_hlc();
         match self.inner.storage.ingest_public_file(path, hlc) {
             Ok(note) => {
+                self.reconcile_conflicts();
                 debug!("reloaded external edit to {}", note.filename);
                 self.emit(EngineEvent::ExternalChangeReloaded { id: note.id() });
             }
@@ -1519,6 +1614,7 @@ impl AeroNoteEngine {
     }
 
     fn handle_watched_removal(&self, path: &Path) {
+        let _write = self.inner.writes.lock();
         let is_attachment = self
             .inner
             .storage
@@ -1625,7 +1721,7 @@ fn canonical_body_eq(a: &str, b: &str) -> bool {
 
 /// Returns the current UTC timestamp truncated to whole seconds so in-memory
 /// frontmatter matches RFC3339 on-disk YAML serialization exactly.
-fn now_whole_secs() -> DateTime<Utc> {
+pub(crate) fn now_whole_secs() -> DateTime<Utc> {
     let now = Utc::now();
     DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now)
 }

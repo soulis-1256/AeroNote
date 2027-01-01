@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aeronote_app::{
-    AeroNoteEngine, AppSettings, CreateNoteRequest, McpAuditEntry, NotePatch, TagOperation,
-    ThemeMode, UpdateNoteRequest,
+    ActionReceipt, AeroNoteEngine, AppSettings, CreateNoteRequest, McpAuditEntry, NoteAction,
+    NotePatch, TagOperation, ThemeMode, UpdateNoteRequest,
 };
 use aeronote_domain::{
     ConflictRecord, EngineEvent, Frontmatter, Note, NoteFilter, NoteId, NoteKind, NoteScopeFilter,
@@ -43,12 +44,37 @@ pub enum NavDestination {
     Settings,
 }
 
+pub const MCP_ACTIVITY_LIMIT: usize = 40;
+
 /// Archive keeps the existing `done` flag in files and sync messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NoteTab {
     #[default]
     Active,
     Archive,
+}
+
+/// Expanded can show a highlighted note while the user is browsing or selecting cards.
+/// Compact follows the same activity, independent of which note is highlighted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum NotesActivity {
+    #[default]
+    Browse,
+    Document,
+    Select,
+}
+
+#[derive(Default)]
+pub struct CollectionScroll {
+    pub list: gpui::ScrollHandle,
+    pub shelf: gpui::ScrollHandle,
+}
+
+#[derive(Default)]
+struct NotesScroll {
+    active: CollectionScroll,
+    archive: CollectionScroll,
+    filtered: CollectionScroll,
 }
 
 /// Note editor display mode (`Edit` | `Preview` | inline `ResolveConflict`).
@@ -102,6 +128,7 @@ pub enum VaultGateMode {
 /// Optional interactive action button rendered inside a transient Orbit toast.
 #[derive(Debug, Clone)]
 pub enum ToastAction {
+    Undo(ActionReceipt),
     OpenFolder { label: String, path: PathBuf },
 }
 
@@ -114,12 +141,13 @@ pub struct ToastNotice {
     pub action: Option<ToastAction>,
 }
 
-/// Active inline Supercharged Preview conflict-resolution state for the current note.
+/// Active inline conflict-resolution state for the current note.
 #[derive(Debug, Clone)]
 pub struct InlineConflictState {
     pub view: InlineConflictView,
     pub selections: Vec<Vec<bool>>,
     pub return_mode: EditorViewMode,
+    return_activity: NotesActivity,
 }
 
 /// Active modal dialog or dropdown popover overlay.
@@ -141,9 +169,7 @@ pub enum ActiveDialog {
     },
     /// Explicit fail-closed confirmation before granting MCP session access to unlocked private notes.
     ConfirmMcpVault,
-    /// Morphing Split-Button New Note menu (`New checklist` / `New private note`).
-    NewNoteMenu,
-    /// Morphing Split-Button per-peer Sync menu (`Sync now` / `Unpair`).
+    /// Paired device actions.
     PeerSyncMenu(PeerId),
     /// Filter-by-tag popover menu.
     TagFilterMenu,
@@ -151,6 +177,11 @@ pub enum ActiveDialog {
     ConfirmDelete(NoteId),
     /// Confirm deleting multiple selected notes in bulk.
     ConfirmBulkDelete,
+    ConfirmEmptyArchive {
+        ids: Vec<NoteId>,
+        private: bool,
+        retained: usize,
+    },
     /// Note actions overflow dropdown (`Pin` / `Archive` / `Copy` / `Export` / `Add tag` / `Delete`).
     NoteMoreMenu(NoteId),
     /// Right-click context menu on a note card in Compact or Expanded.
@@ -212,6 +243,7 @@ impl ActiveDialog {
                 | Self::PairWithPeer { .. }
                 | Self::ConfirmMcpVault
                 | Self::ConfirmDelete(_)
+                | Self::ConfirmEmptyArchive { .. }
                 | Self::ConfirmBulkDelete
         )
     }
@@ -272,7 +304,12 @@ pub struct AppStore {
     pub nav: NavDestination,
     pub tab: NoteTab,
     pub editor_mode: EditorViewMode,
-    pub compact_editing: bool,
+    activity: NotesActivity,
+    pub inputs: Option<crate::views::DocumentInputs>,
+    pub preview_scroll: gpui::ScrollHandle,
+    pub handoff: Option<crate::views::DocumentHandoff>,
+    notes_scroll: NotesScroll,
+    pub resolver_scroll: gpui::ScrollHandle,
 
     pub settings: AppSettings,
     pub update: UpdateStatus,
@@ -285,7 +322,6 @@ pub struct AppStore {
     pub tag_filter: Option<String>,
     pub notes: Vec<NoteSummary>,
     pub tags: Vec<(String, usize)>,
-    pub multi_mode: bool,
     pub bulk_selected: HashSet<NoteId>,
     pub bulk_anchor: Option<NoteId>,
 
@@ -331,6 +367,8 @@ pub struct AppStore {
     pub mcp_http_running: bool,
     pub mcp_http_endpoint: Option<String>,
     pub mcp_private_allowed: bool,
+    pub mcp_scroll: gpui::ScrollHandle,
+    pub mcp_audit_expanded: bool,
     pub mcp_audit: Vec<McpAuditEntry>,
 
     // Transient UI overlays
@@ -360,6 +398,7 @@ impl std::fmt::Debug for AppStore {
 
 impl AppStore {
     /// Creates the single shared `AppStore` wrapping `engine` and initializes its caches.
+    #[allow(clippy::too_many_lines)]
     pub fn new(
         engine: AeroNoteEngine,
         tokio: tokio::runtime::Handle,
@@ -396,7 +435,12 @@ impl AppStore {
             } else {
                 EditorViewMode::Edit
             },
-            compact_editing: false,
+            activity: NotesActivity::Browse,
+            handoff: None,
+            inputs: None,
+            preview_scroll: gpui::ScrollHandle::new(),
+            notes_scroll: NotesScroll::default(),
+            resolver_scroll: gpui::ScrollHandle::new(),
             palette: if settings.matugen {
                 crate::theme::dux_palette()
             } else {
@@ -411,7 +455,6 @@ impl AppStore {
             tag_filter: None,
             notes: Vec::new(),
             tags: Vec::new(),
-            multi_mode: false,
             bulk_selected: HashSet::new(),
             bulk_anchor: None,
             selected_note_id: None,
@@ -446,6 +489,8 @@ impl AppStore {
             mcp_http_running: false,
             mcp_http_endpoint: None,
             mcp_private_allowed: false,
+            mcp_scroll: gpui::ScrollHandle::new(),
+            mcp_audit_expanded: false,
             mcp_audit: Vec::new(),
             dialog: None,
             text_menu_focus: None,
@@ -604,6 +649,12 @@ impl AppStore {
 
     /// Displays a transient Orbit toast notification.
     pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        if self.toast.as_ref().is_some_and(|t| {
+            matches!(t.action, Some(ToastAction::Undo(_))) && t.shown_at.elapsed() < t.duration
+        }) {
+            cx.notify();
+            return;
+        }
         self.toast = Some(ToastNotice {
             message: msg.into(),
             shown_at: Instant::now(),
@@ -695,7 +746,6 @@ impl AppStore {
                 self.clear_private_image_cache();
                 self.dismiss_private_image_overlays();
                 self.trash.retain(|t| !t.private);
-                self.clear_inline_conflict_if_active();
                 self.leave_private_view();
                 self.reload_notes_sync();
                 self.select_first_visible_note_if_missing();
@@ -764,7 +814,6 @@ impl AppStore {
         self.vault_unlocked = self.engine.is_vault_unlocked();
         let just_locked = !self.vault_unlocked && self.in_vault;
         if !self.vault_unlocked {
-            self.clear_inline_conflict_if_active();
             self.leave_private_view();
             self.trash.retain(|t| !t.private);
         }
@@ -775,7 +824,7 @@ impl AppStore {
         self.peers = self.engine.all_lan_peers().unwrap_or_default();
         self.conflicts = self.engine.list_conflicts().unwrap_or_default();
         self.mcp_private_allowed = self.engine.is_mcp_private_vault_access_allowed();
-        self.mcp_audit = self.engine.recent_mcp_audit(40);
+        self.mcp_audit = self.engine.recent_mcp_audit(MCP_ACTIVITY_LIMIT);
         let departure = self.reload_notes_tracking_departure();
         if just_locked {
             self.select_first_visible_note_if_missing();
@@ -828,6 +877,9 @@ impl AppStore {
             .selected_note_id
             .is_some_and(|id| self.notes.iter().any(|n| n.id == id));
         if !visible {
+            if !self.multi_mode() {
+                self.activity = NotesActivity::Browse;
+            }
             if let Some(first) = self.notes.first() {
                 let id = first.id;
                 self.selected_note_id = Some(id);
@@ -882,7 +934,7 @@ impl AppStore {
         matches!(self.nav, NavDestination::Notes)
             && self.selected_note_id.is_some()
             && !self.active_is_draft
-            && (!self.window_is_compact || self.compact_editing)
+            && (!self.window_is_compact || self.document_open())
     }
 
     /// Formats a single-note toast using the current window width's title truncation budget.
@@ -934,11 +986,30 @@ impl AppStore {
 
     fn reload_from_async(&mut self, reload_all: bool, cx: &mut Context<Self>) {
         let was_viewing = self.is_viewing_active_note();
+        let reviewed = self
+            .inline_conflict
+            .as_ref()
+            .map(|state| (state.view.note_id, state.view.revision.clone()));
         let dep = if reload_all {
             self.reload_all_tracking_departure()
         } else {
             self.reload_notes_tracking_departure()
         };
+        if let Some((id, revision)) = reviewed
+            && self.inline_conflict.is_some()
+            && let Ok(view) = self.engine.inline_conflict_view(id)
+            && view.revision != revision
+        {
+            self.clear_inline_conflict_if_active();
+            self.show_toast(
+                if view.conflict_note_ids.is_empty() {
+                    "Conflict resolved on another device"
+                } else {
+                    "Note changed. Review the new differences."
+                },
+                cx,
+            );
+        }
         self.notify_active_note_departure(was_viewing, dep, cx);
     }
 
@@ -953,6 +1024,9 @@ impl AppStore {
     }
 
     fn reload_notes_tracking_departure(&mut self) -> Option<ActiveNoteDeparture> {
+        if let Ok(records) = self.engine.list_conflicts() {
+            self.conflicts = records;
+        }
         self.refresh_note_list_only();
         let mut departure = None;
 
@@ -965,7 +1039,8 @@ impl AppStore {
                 .active_note
                 .as_ref()
                 .map_or_default(|n| n.frontmatter.title.clone());
-            if let Ok(fresh) = self.engine.get_note(sel_id) {
+            let result = self.engine.get_note(sel_id);
+            if let Ok(fresh) = result {
                 if fresh.is_private() != expected_private {
                     departure = Some(ActiveNoteDeparture::ScopeChanged);
                 } else if fresh.frontmatter.done != expected_done {
@@ -1001,15 +1076,15 @@ impl AppStore {
                         }
                     }
                 }
-            } else {
+            } else if matches!(result, Err(aeronote_domain::DomainError::NoteNotFound(_))) {
                 departure = Some(ActiveNoteDeparture::Deleted { title: prev_title });
             }
 
             if departure.is_some() {
+                self.clear_inline_conflict_if_active();
                 self.dismiss_active_note_dialogs(sel_id);
                 self.selected_note_id = None;
                 self.active_note = None;
-                self.compact_editing = false;
                 self.select_first_visible_note_if_missing();
             }
         }
@@ -1035,10 +1110,9 @@ impl AppStore {
         self.nav = dest;
         self.dialog = None;
         self.dialog_close_nonce = self.dialog_close_nonce.wrapping_add(1);
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.compact_editing = false;
         self.clear_inline_conflict_if_active();
+        self.finish_selection();
+        self.activity = NotesActivity::Browse;
         self.inspector_tags_expanded = false;
         self.reload_all_sync();
         if dest == NavDestination::Notes {
@@ -1048,16 +1122,18 @@ impl AppStore {
     }
 
     fn reset_collection(&mut self, private: bool) {
+        self.clear_inline_conflict_if_active();
+        self.handoff = None;
+        self.notes_scroll = NotesScroll::default();
         self.in_vault = private;
         self.tab = NoteTab::Active;
         self.search_query.clear();
         self.tag_filter = None;
-        self.multi_mode = false;
-        self.bulk_selected.clear();
+        self.finish_selection();
         self.active_note = None;
         self.selected_note_id = None;
         self.active_is_draft = false;
-        self.compact_editing = false;
+        self.activity = NotesActivity::Browse;
         self.inspector_tags_expanded = false;
         self.dialog = None;
         self.dialog_close_nonce = self.dialog_close_nonce.wrapping_add(1);
@@ -1077,7 +1153,7 @@ impl AppStore {
         self.reload_all_sync();
         refresh_tray_menu(cx);
         if create {
-            self.create_note(true, false, cx);
+            self.create_note(true, cx);
         } else {
             self.select_first_visible_note_if_missing();
             cx.notify();
@@ -1102,12 +1178,37 @@ impl AppStore {
         self.notes.is_empty() && !self.active_is_draft && !self.has_filter()
     }
 
+    pub fn collection_scroll(&self) -> &CollectionScroll {
+        if self.has_filter() {
+            &self.notes_scroll.filtered
+        } else {
+            match self.tab {
+                NoteTab::Active => &self.notes_scroll.active,
+                NoteTab::Archive => &self.notes_scroll.archive,
+            }
+        }
+    }
+
+    pub const fn document_open(&self) -> bool {
+        matches!(self.activity, NotesActivity::Document)
+    }
+
+    pub const fn multi_mode(&self) -> bool {
+        matches!(self.activity, NotesActivity::Select)
+    }
+
+    fn finish_selection(&mut self) {
+        if self.multi_mode() {
+            self.activity = NotesActivity::Browse;
+        }
+        self.bulk_selected.clear();
+        self.bulk_anchor = None;
+    }
+
     pub fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.tag_filter = None;
         self.search_query.clear();
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.bulk_anchor = None;
+        self.finish_selection();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
@@ -1149,7 +1250,16 @@ impl AppStore {
 
     /// Tracks which desktop window form factor is currently active so opening a note
     /// respects the separate Compact vs. Full "Open in preview" toggle.
-    pub const fn set_window_is_compact(&mut self, compact: bool) {
+    pub fn set_window_is_compact(&mut self, compact: bool) {
+        // Keep the AI Assistant view anchored to the bottom across layout switches when
+        // the user was already scrolled down to Recent AI activity.
+        if self.window_is_compact != compact
+            && self.nav == NavDestination::Mcp
+            && !self.mcp_audit.is_empty()
+            && self.mcp_scroll.max_offset().y + self.mcp_scroll.offset().y <= gpui::px(1.)
+        {
+            self.mcp_scroll.scroll_to_bottom();
+        }
         self.window_is_compact = compact;
     }
 
@@ -1163,6 +1273,7 @@ impl AppStore {
         if let Some(state) = self.inline_conflict.take() {
             if self.editor_mode == EditorViewMode::ResolveConflict {
                 self.editor_mode = state.return_mode;
+                self.activity = state.return_activity;
             }
         } else if self.editor_mode == EditorViewMode::ResolveConflict {
             self.editor_mode = EditorViewMode::Preview;
@@ -1178,10 +1289,8 @@ impl AppStore {
             self.tag_filter = None;
         }
         self.tab = tab;
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.bulk_anchor = None;
         self.clear_inline_conflict_if_active();
+        self.finish_selection();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
@@ -1192,6 +1301,9 @@ impl AppStore {
         if mode != EditorViewMode::ResolveConflict {
             self.inline_conflict = None;
         }
+        if self.active_note.is_some() && !self.multi_mode() {
+            self.activity = NotesActivity::Document;
+        }
         self.editor_mode = mode;
         self.note_revision += 1;
         cx.notify();
@@ -1201,20 +1313,20 @@ impl AppStore {
         if self.search_query == query {
             return;
         }
+        self.notes_scroll.filtered = CollectionScroll::default();
         self.search_query = query;
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.bulk_anchor = None;
+        self.finish_selection();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
     }
 
     pub fn set_tag_filter(&mut self, tag: Option<String>, cx: &mut Context<Self>) {
+        if self.tag_filter != tag {
+            self.notes_scroll.filtered = CollectionScroll::default();
+        }
         self.tag_filter = tag;
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.bulk_anchor = None;
+        self.finish_selection();
         self.reload_notes_sync();
         self.select_first_visible_note_if_missing();
         cx.notify();
@@ -1251,9 +1363,7 @@ impl AppStore {
                 self.note_revision += 1;
                 self.inspector_tags_expanded = false;
                 self.save_error = None;
-                if open_compact_editor {
-                    self.compact_editing = true;
-                }
+                self.activity = NotesActivity::Document;
                 if self.vault_unlocked {
                     self.engine.touch_vault_activity();
                 }
@@ -1265,7 +1375,7 @@ impl AppStore {
         }
     }
 
-    pub fn create_note(&mut self, private: bool, checklist: bool, cx: &mut Context<Self>) {
+    pub fn create_note(&mut self, private: bool, cx: &mut Context<Self>) {
         if private && !self.vault_unlocked {
             self.open_vault_gate(true, cx);
             return;
@@ -1279,73 +1389,37 @@ impl AppStore {
         }
         let tags = self.tag_filter.clone().map_or_else(Vec::new, |t| vec![t]);
 
-        if !checklist {
-            let now = Utc::now();
-            let draft = Note {
-                frontmatter: Frontmatter::new("", tags, now),
-                body: String::new(),
-                filename: String::new(),
-                kind: if private {
-                    NoteKind::PrivateEnc
-                } else {
-                    NoteKind::PublicMd
-                },
-                content_hash: [0_u8; 32],
-            };
-            let id = draft.id();
-            self.nav = NavDestination::Notes;
-            self.tab = NoteTab::Active;
-            self.search_query.clear();
-            self.multi_mode = false;
-            self.bulk_selected.clear();
-            self.dialog = None;
-            self.active_is_draft = true;
-            self.selected_note_id = Some(id);
-            self.active_note = Some(draft);
-            self.note_revision += 1;
-            self.inspector_tags_expanded = false;
-            self.compact_editing = true;
-            self.editor_mode = EditorViewMode::Edit;
-            self.save_error = None;
-            self.focus_title_nonce = self.focus_title_nonce.wrapping_add(1);
-            self.refresh_note_list_only();
-            cx.notify();
-            return;
-        }
-
-        let title = "New checklist";
-        let content = "- [ ] First task\n- [ ] Second task\n".to_owned();
-
-        match self.engine.create_note(CreateNoteRequest {
-            title: title.to_owned(),
-            content,
-            tags,
-            pinned: false,
-            done: false,
-            private,
-        }) {
-            Ok(note) => {
-                let id = note.id();
-                self.nav = NavDestination::Notes;
-                self.tab = NoteTab::Active;
-                self.search_query.clear();
-                self.multi_mode = false;
-                self.bulk_selected.clear();
-                self.dialog = None;
-                self.active_is_draft = false;
-                self.selected_note_id = Some(id);
-                self.active_note = Some(note);
-                self.note_revision += 1;
-                self.inspector_tags_expanded = false;
-                self.compact_editing = true;
-                self.editor_mode = EditorViewMode::Edit;
-                self.save_error = None;
-                self.focus_title_nonce = self.focus_title_nonce.wrapping_add(1);
-                self.reload_notes_sync();
-                cx.notify();
-            }
-            Err(err) => self.show_toast(format!("Failed to create note: {err}"), cx),
-        }
+        self.clear_inline_conflict_if_active();
+        self.notes_scroll.filtered = CollectionScroll::default();
+        let now = Utc::now();
+        let draft = Note {
+            frontmatter: Frontmatter::new("", tags, now),
+            body: String::new(),
+            filename: String::new(),
+            kind: if private {
+                NoteKind::PrivateEnc
+            } else {
+                NoteKind::PublicMd
+            },
+            content_hash: [0_u8; 32],
+        };
+        let id = draft.id();
+        self.nav = NavDestination::Notes;
+        self.tab = NoteTab::Active;
+        self.search_query.clear();
+        self.finish_selection();
+        self.dialog = None;
+        self.active_is_draft = true;
+        self.selected_note_id = Some(id);
+        self.active_note = Some(draft);
+        self.note_revision += 1;
+        self.inspector_tags_expanded = false;
+        self.activity = NotesActivity::Document;
+        self.editor_mode = EditorViewMode::Edit;
+        self.save_error = None;
+        self.focus_title_nonce = self.focus_title_nonce.wrapping_add(1);
+        self.refresh_note_list_only();
+        cx.notify();
     }
 
     fn materialize_active_draft(&mut self) -> Result<NoteId, String> {
@@ -1398,10 +1472,13 @@ impl AppStore {
             .as_deref()
             .is_some_and(|t| t != current.frontmatter.title);
         let body_changed = new_body.as_deref().is_some_and(|b| b != current.body);
-        if !title_changed && !body_changed {
+        if self.inline_conflict.is_some() || (!title_changed && !body_changed) {
             return;
         }
 
+        if !self.multi_mode() {
+            self.activity = NotesActivity::Document;
+        }
         if self.active_is_draft {
             if let Some(ref mut draft) = self.active_note {
                 if let Some(title) = new_title {
@@ -1461,7 +1538,7 @@ impl AppStore {
             self.active_is_draft = false;
             self.selected_note_id = None;
             self.active_note = None;
-            self.compact_editing = false;
+            self.activity = NotesActivity::Browse;
             self.note_revision += 1;
             return true;
         }
@@ -1474,7 +1551,7 @@ impl AppStore {
         let id = current.id();
         self.selected_note_id = None;
         self.active_note = None;
-        self.compact_editing = false;
+        self.activity = NotesActivity::Browse;
         self.note_revision += 1;
         let _ = self.engine.delete_note(id);
         self.reload_notes_sync();
@@ -1493,7 +1570,7 @@ impl AppStore {
     pub fn leave_compact_editor(&mut self, cx: &mut Context<Self>) {
         self.finalize_leaving_active_note();
         self.clear_inline_conflict_if_active();
-        self.compact_editing = false;
+        self.activity = NotesActivity::Browse;
         cx.notify();
     }
 
@@ -1799,30 +1876,104 @@ impl AppStore {
             return;
         }
         self.rename_active_if_untitled();
-        match self.engine.toggle_done(id) {
-            Ok(updated) => {
-                let done = updated.frontmatter.done;
-                let title = updated.frontmatter.title.clone();
-                let moved_out_of_tab = (self.tab == NoteTab::Active && done)
-                    || (self.tab == NoteTab::Archive && !done);
-                if self.selected_note_id == Some(id) {
-                    if moved_out_of_tab {
-                        self.selected_note_id = None;
-                        self.active_note = None;
-                        self.compact_editing = false;
-                        self.note_revision += 1;
-                    } else {
-                        self.active_note = Some(updated);
-                    }
+        self.run_action(&[id], self.archive_action(), cx);
+    }
+
+    fn archive_action(&self) -> NoteAction {
+        if self.tab == NoteTab::Active {
+            NoteAction::Archive
+        } else {
+            NoteAction::Unarchive
+        }
+    }
+
+    fn run_action(&mut self, ids: &[NoteId], action: NoteAction, cx: &mut Context<Self>) {
+        let single = (ids.len() == 1 && !self.in_vault).then(|| self.note_title_for(ids[0]));
+        let receipt = self.engine.apply_note_action(ids, action, self.in_vault);
+        self.dialog = None;
+        self.finish_selection();
+        self.reload_notes_sync();
+        self.select_first_visible_note_if_missing();
+        let count = receipt.count();
+        let noun = if count == 1 { "note" } else { "notes" };
+        let mut message = if let Some(title) = single
+            && count == 1
+        {
+            let verb = match action {
+                NoteAction::Archive => "archived",
+                NoteAction::Unarchive => "unarchived",
+                NoteAction::Trash | NoteAction::EmptyArchive => "moved to Trash",
+            };
+            self.note_toast(&title, verb)
+        } else {
+            match action {
+                NoteAction::Archive => format!("Archived {count} {noun}"),
+                NoteAction::Unarchive => format!("Unarchived {count} {noun}"),
+                NoteAction::Trash | NoteAction::EmptyArchive => {
+                    format!("Moved {count} {noun} to Trash")
                 }
-                self.reload_notes_sync();
-                if moved_out_of_tab {
-                    self.select_first_visible_note_if_missing();
-                }
-                let msg = self.note_toast(&title, if done { "archived" } else { "unarchived" });
-                self.show_toast(msg, cx);
             }
-            Err(err) => self.show_toast(format!("Couldn’t update archive: {err}"), cx),
+        };
+        if receipt.skipped > 0 {
+            let _ = write!(message, " · {} skipped", receipt.skipped);
+        }
+        self.toast = Some(ToastNotice {
+            message,
+            shown_at: Instant::now(),
+            duration: Duration::from_secs(8),
+            action: (count > 0).then_some(ToastAction::Undo(receipt)),
+        });
+        cx.notify();
+    }
+
+    pub fn undo_last_action(&mut self, cx: &mut Context<Self>) {
+        let Some(ToastAction::Undo(receipt)) = self.toast.take().and_then(|t| t.action) else {
+            return;
+        };
+        let count = self.engine.undo_note_action(&receipt);
+        self.reload_notes_sync();
+        self.select_first_visible_note_if_missing();
+        self.show_toast(
+            if count == receipt.count() {
+                "Undone".to_owned()
+            } else {
+                format!("Restored {count} · {} skipped", receipt.count() - count)
+            },
+            cx,
+        );
+    }
+
+    pub fn confirm_empty_archive(&mut self, cx: &mut Context<Self>) {
+        if self.tab == NoteTab::Archive && !self.has_filter() && !self.notes.is_empty() {
+            let ids: Vec<_> = self
+                .notes
+                .iter()
+                .filter(|n| !n.has_conflict)
+                .map(|n| n.id)
+                .collect();
+            let retained = self.notes.len() - ids.len();
+            if ids.is_empty() {
+                self.show_toast("Review the different versions of these notes first", cx);
+                return;
+            }
+            self.open_dialog(
+                ActiveDialog::ConfirmEmptyArchive {
+                    ids,
+                    private: self.in_vault,
+                    retained,
+                },
+                cx,
+            );
+        }
+    }
+
+    pub fn empty_archive(&mut self, cx: &mut Context<Self>) {
+        if let Some(ActiveDialog::ConfirmEmptyArchive { ids, private, .. }) = self.dialog.take()
+            && private == self.in_vault
+            && self.tab == NoteTab::Archive
+            && !self.has_filter()
+        {
+            self.run_action(&ids, NoteAction::EmptyArchive, cx);
         }
     }
 
@@ -1834,24 +1985,7 @@ impl AppStore {
             cx.notify();
             return;
         }
-        let title = self.note_title_for(id);
-        match self.engine.delete_note(id) {
-            Ok(()) => {
-                self.dialog = None;
-                self.bulk_selected.remove(&id);
-                if self.selected_note_id == Some(id) {
-                    self.selected_note_id = None;
-                    self.active_note = None;
-                    self.compact_editing = false;
-                    self.note_revision += 1;
-                }
-                self.reload_notes_sync();
-                self.select_first_visible_note_if_missing();
-                let msg = self.note_toast(&title, "moved to trash");
-                self.show_toast(msg, cx);
-            }
-            Err(err) => self.show_toast(format!("Delete failed: {err}"), cx),
-        }
+        self.run_action(&[id], NoteAction::Trash, cx);
     }
 
     pub fn add_tag_to_active(&mut self, tag: &str, cx: &mut Context<Self>) {
@@ -2016,8 +2150,7 @@ impl AppStore {
                         match std::fs::write(&dest, raw.as_bytes()) {
                             Ok(()) => {
                                 if clear_multi {
-                                    s.multi_mode = false;
-                                    s.bulk_selected.clear();
+                                    s.finish_selection();
                                 }
                                 let name = dest
                                     .file_name()
@@ -2036,8 +2169,7 @@ impl AppStore {
                         match write_exported_notes(&fallback_dir, &[(export_name.clone(), raw)]) {
                             Ok(_) => {
                                 if clear_multi {
-                                    s.multi_mode = false;
-                                    s.bulk_selected.clear();
+                                    s.finish_selection();
                                 }
                                 let _ = open_folder_in_file_manager(&fallback_dir);
                                 s.show_toast_with_folder(
@@ -2062,16 +2194,16 @@ impl AppStore {
     // -------------------------------------------------------------------------
 
     pub fn toggle_multi_mode(&mut self, cx: &mut Context<Self>) {
-        self.multi_mode = !self.multi_mode;
-        if !self.multi_mode {
-            self.bulk_selected.clear();
-            self.bulk_anchor = None;
+        if self.multi_mode() {
+            self.finish_selection();
+        } else {
+            self.activity = NotesActivity::Select;
         }
         cx.notify();
     }
 
     pub fn toggle_bulk_select(&mut self, id: NoteId, cx: &mut Context<Self>) {
-        self.multi_mode = true;
+        self.activity = NotesActivity::Select;
         if !self.bulk_selected.remove(&id) {
             self.bulk_selected.insert(id);
         }
@@ -2106,7 +2238,7 @@ impl AppStore {
                     .collect()
             };
             let anchor = self.bulk_anchor.or(self.selected_note_id).unwrap_or(id);
-            self.multi_mode = true;
+            self.activity = NotesActivity::Select;
             if !ctrl {
                 self.bulk_selected.clear();
             }
@@ -2130,19 +2262,19 @@ impl AppStore {
             return;
         }
         if ctrl {
-            self.multi_mode = true;
+            self.activity = NotesActivity::Select;
             if !self.bulk_selected.remove(&id) {
                 self.bulk_selected.insert(id);
             }
             self.bulk_anchor = Some(id);
             if self.bulk_selected.is_empty() {
-                self.multi_mode = false;
+                self.activity = NotesActivity::Browse;
                 self.bulk_anchor = None;
             }
             cx.notify();
             return;
         }
-        if self.multi_mode {
+        if self.multi_mode() {
             self.toggle_bulk_select(id, cx);
             return;
         }
@@ -2151,7 +2283,7 @@ impl AppStore {
     }
 
     pub fn bulk_select_all(&mut self, cx: &mut Context<Self>) {
-        self.multi_mode = true;
+        self.activity = NotesActivity::Select;
         if !self.notes.is_empty()
             && self
                 .notes
@@ -2166,9 +2298,7 @@ impl AppStore {
     }
 
     pub fn clear_bulk_selection(&mut self, cx: &mut Context<Self>) {
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.bulk_anchor = None;
+        self.finish_selection();
         cx.notify();
     }
 
@@ -2200,8 +2330,7 @@ impl AppStore {
                 let _ = self.engine.toggle_pin(id);
             }
         }
-        self.multi_mode = false;
-        self.bulk_selected.clear();
+        self.finish_selection();
         self.reload_notes_sync();
         let msg = if let Some(title) = single_title {
             self.note_toast(&title, if target_pinned { "pinned" } else { "unpinned" })
@@ -2219,44 +2348,7 @@ impl AppStore {
             self.show_toast("Select at least one note", cx);
             return;
         }
-        let target_done = self.tab != NoteTab::Archive;
-        let count = ids.len();
-        let single_title = (count == 1).then(|| self.note_title_for(ids[0]));
-        for id in &ids {
-            let currently_done = self
-                .notes
-                .iter()
-                .find(|n| n.id == *id)
-                .is_some_and(|n| n.done);
-            if currently_done != target_done {
-                let _ = self.engine.toggle_done(*id);
-            }
-            if self.selected_note_id == Some(*id) {
-                self.selected_note_id = None;
-                self.active_note = None;
-                self.compact_editing = false;
-                self.note_revision += 1;
-            }
-        }
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.reload_notes_sync();
-        self.select_first_visible_note_if_missing();
-        let msg = if let Some(title) = single_title {
-            self.note_toast(
-                &title,
-                if target_done {
-                    "archived"
-                } else {
-                    "unarchived"
-                },
-            )
-        } else if target_done {
-            format!("Archived {count} notes")
-        } else {
-            format!("Unarchived {count} notes")
-        };
-        self.show_toast(msg, cx);
+        self.run_action(&ids, self.archive_action(), cx);
     }
 
     /// Exports all selected public notes via the native OS Save / Folder picker.
@@ -2350,8 +2442,7 @@ impl AppStore {
                     |s: &mut Self, dest_dir: PathBuf, open_now: bool, cx: &mut Context<Self>| {
                         match write_exported_notes(&dest_dir, &exportable) {
                             Ok(written) => {
-                                s.multi_mode = false;
-                                s.bulk_selected.clear();
+                                s.finish_selection();
                                 if open_now {
                                     let _ = open_folder_in_file_manager(&dest_dir);
                                 }
@@ -2393,28 +2484,7 @@ impl AppStore {
             self.close_dialog(cx);
             return;
         }
-        let count = ids.len();
-        let single_title = (count == 1).then(|| self.note_title_for(ids[0]));
-        for id in ids {
-            if self.selected_note_id == Some(id) {
-                self.selected_note_id = None;
-                self.active_note = None;
-                self.compact_editing = false;
-                self.note_revision += 1;
-            }
-            let _ = self.engine.delete_note(id);
-        }
-        self.dialog = None;
-        self.multi_mode = false;
-        self.bulk_selected.clear();
-        self.reload_notes_sync();
-        self.select_first_visible_note_if_missing();
-        let msg = if let Some(title) = single_title {
-            self.note_toast(&title, "moved to trash")
-        } else {
-            format!("Moved {count} notes to trash")
-        };
-        self.show_toast(msg, cx);
+        self.run_action(&ids, NoteAction::Trash, cx);
     }
 
     // -------------------------------------------------------------------------
@@ -2596,7 +2666,6 @@ impl AppStore {
         self.vault_remaining_secs = None;
         self.clear_private_image_cache();
         self.dismiss_private_image_overlays();
-        self.clear_inline_conflict_if_active();
         self.leave_private_view();
         self.reload_all_sync();
         self.select_first_visible_note_if_missing();
@@ -2898,13 +2967,16 @@ impl AppStore {
         }
     }
 
-    /// Enters the Supercharged Preview conflict resolver directly inside the current note view.
-    pub fn enter_resolve_conflict(
-        &mut self,
-        note_id: NoteId,
-        open_compact_editor: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Opens the inline conflict resolver for `note_id`.
+    pub fn enter_resolve_conflict(&mut self, note_id: NoteId, cx: &mut Context<Self>) {
+        let return_activity = if self.document_open() && self.selected_note_id != Some(note_id) {
+            NotesActivity::Browse
+        } else {
+            self.activity
+        };
+        if self.inline_conflict.is_some() {
+            return;
+        }
         self.dialog = None;
         if self.selected_note_id != Some(note_id) {
             self.finalize_leaving_active_note();
@@ -2922,6 +2994,12 @@ impl AppStore {
         }
         match self.engine.inline_conflict_view(note_id) {
             Ok(view) => {
+                if view.conflict_note_ids.is_empty() {
+                    self.reload_notes_sync();
+                    self.show_toast("Already resolved", cx);
+                    return;
+                }
+                self.resolver_scroll = gpui::ScrollHandle::new();
                 let selections = view.default_selections();
                 let return_mode = if self.editor_mode == EditorViewMode::ResolveConflict {
                     EditorViewMode::Preview
@@ -2932,11 +3010,10 @@ impl AppStore {
                     view,
                     selections,
                     return_mode,
+                    return_activity,
                 });
                 self.editor_mode = EditorViewMode::ResolveConflict;
-                if open_compact_editor {
-                    self.compact_editing = true;
-                }
+                self.activity = NotesActivity::Document;
                 cx.notify();
             }
             Err(err) => {
@@ -2975,15 +3052,17 @@ impl AppStore {
         let merged = state.view.assemble(&state.selections);
         match self
             .engine
-            .resolve_note_conflicts(state.view.note_id, merged)
+            .resolve_note_conflicts(state.view.note_id, &state.view.revision, merged)
         {
             Ok(updated) => {
-                self.inline_conflict = None;
-                self.editor_mode = EditorViewMode::Preview;
+                self.clear_inline_conflict_if_active();
                 self.active_note = Some(updated);
                 self.note_revision += 1;
                 self.reload_all_sync();
                 self.show_toast("Conflict resolved", cx);
+            }
+            Err(aeronote_domain::DomainError::OptimisticLockFailed { .. }) => {
+                self.reload_from_async(true, cx);
             }
             Err(err) => self.show_toast(format!("Conflict resolution failed: {err}"), cx),
         }
@@ -3390,7 +3469,7 @@ impl AppStore {
         match event {
             AsyncUiEvent::EngineEventReceived(engine_ev) => match engine_ev {
                 EngineEvent::McpAuditRecorded => {
-                    self.mcp_audit = self.engine.recent_mcp_audit(40);
+                    self.mcp_audit = self.engine.recent_mcp_audit(MCP_ACTIVITY_LIMIT);
                     cx.notify();
                 }
                 EngineEvent::NoteUpdated { id } if self.selected_note_id == Some(id) => {

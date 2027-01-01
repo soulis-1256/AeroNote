@@ -167,7 +167,7 @@ fn is_wrapped_in_single_asterisk(line: &str, start: usize, end: usize) -> bool {
 ///   inserts empty paired delimiters with caret centered (`**|**`) when nothing is selected,
 ///   and removes empty or surrounding delimiters when toggled a second time. Never injects
 ///   dummy placeholder words like `"bold"`.
-/// - Code (`CodeBlock`): always toggles fenced ```` ```\n...\n``` ```` code blocks — wrapping
+/// - Code (`CodeBlock`): always toggles fenced ```` ```\n...\n``` ```` code blocks, wrapping
 ///   single-line or multi-line selections, inserting a fenced block at the caret, and unwrapping
 ///   when already inside or selecting a fenced block.
 /// - Block (`H1`, `H2`, `Bullet`, `Checklist`, `Quote`): toggles or swaps the line prefix

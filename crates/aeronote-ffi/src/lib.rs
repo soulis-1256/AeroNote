@@ -495,7 +495,7 @@ pub fn assemble_conflict_merge(
     rust_diff.assemble_merge(&rust_choices)
 }
 
-/// One device's variant of a conflicting section inside the Supercharged Preview resolver.
+/// One device's variant of a conflicting section inside the inline conflict resolver.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiInlineConflictVariant {
     pub device_index: u32,
@@ -515,7 +515,7 @@ impl From<InlineConflictVariant> for FfiInlineConflictVariant {
     }
 }
 
-/// Ordered segment inside the Supercharged Preview conflict resolver.
+/// Ordered segment inside the inline conflict resolver.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum FfiInlineConflictSegment {
     Unchanged {
@@ -542,9 +542,31 @@ impl From<InlineConflictSegment> for FfiInlineConflictSegment {
     }
 }
 
+/// Single or bulk note action supported by `apply_note_action`.
+#[derive(Debug, uniffi::Enum)]
+pub enum FfiNoteAction {
+    Archive,
+    Unarchive,
+    Trash,
+    EmptyArchive,
+}
+
+/// Opaque in-memory undo token returned by `apply_note_action`.
+#[derive(Debug, uniffi::Object)]
+pub struct FfiUndo(aeronote_app::ActionReceipt);
+
+/// Summary and undo handle returned after applying a note action.
+#[derive(Debug, uniffi::Record)]
+pub struct FfiActionResult {
+    pub count: u64,
+    pub skipped: u64,
+    pub undo: Arc<FfiUndo>,
+}
+
 /// Complete N-way inline conflict view for a single note and all of its unresolved conflict copies.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiInlineConflictView {
+    pub revision: String,
     pub note_id: String,
     pub conflict_note_ids: Vec<String>,
     pub segments: Vec<FfiInlineConflictSegment>,
@@ -554,6 +576,7 @@ impl From<InlineConflictView> for FfiInlineConflictView {
     fn from(v: InlineConflictView) -> Self {
         Self {
             note_id: v.note_id.to_string(),
+            revision: v.revision,
             conflict_note_ids: v
                 .conflict_note_ids
                 .into_iter()
@@ -570,6 +593,7 @@ impl From<InlineConflictView> for FfiInlineConflictView {
 pub fn assemble_inline_conflict(view: FfiInlineConflictView, selections: Vec<Vec<bool>>) -> String {
     let rust_view = InlineConflictView {
         note_id: view.note_id.parse().unwrap_or_else(|_| NoteId::new_v7()),
+        revision: view.revision,
         conflict_note_ids: Vec::new(),
         segments: view
             .segments
@@ -913,6 +937,37 @@ impl AeroNoteBridge {
             return Ok(current.into());
         }
         Ok(self.engine.toggle_pin(note_id)?.into())
+    }
+
+    /// Applies an archive, unarchive, trash, or empty-archive action and returns an undo handle.
+    pub fn apply_note_action(
+        &self,
+        ids: Vec<String>,
+        action: FfiNoteAction,
+        private: bool,
+    ) -> Result<FfiActionResult, FfiError> {
+        use aeronote_app::NoteAction;
+        let ids = ids
+            .iter()
+            .map(|id| parse_note_id(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let action = match action {
+            FfiNoteAction::Archive => NoteAction::Archive,
+            FfiNoteAction::Unarchive => NoteAction::Unarchive,
+            FfiNoteAction::Trash => NoteAction::Trash,
+            FfiNoteAction::EmptyArchive => NoteAction::EmptyArchive,
+        };
+        let result = self.engine.apply_note_action(&ids, action, private);
+        Ok(FfiActionResult {
+            count: result.count() as u64,
+            skipped: result.skipped as u64,
+            undo: Arc::new(FfiUndo(result)),
+        })
+    }
+
+    /// Reverts a previous `apply_note_action` call and returns how many notes were restored.
+    pub fn undo_note_action(&self, undo: Arc<FfiUndo>) -> u64 {
+        self.engine.undo_note_action(&undo.0) as u64
     }
 
     /// Toggles done/archive status on a note.
@@ -1358,10 +1413,14 @@ impl AeroNoteBridge {
     pub fn resolve_note_conflicts(
         &self,
         note_id: String,
+        revision: String,
         content: String,
     ) -> Result<FfiNote, FfiError> {
         let id = parse_note_id(&note_id)?;
-        Ok(self.engine.resolve_note_conflicts(id, content)?.into())
+        Ok(self
+            .engine
+            .resolve_note_conflicts(id, &revision, content)?
+            .into())
     }
 
     /// Resolves a sync conflict copy cleanly (`KeepLocal`, `KeepRemote`, `KeepBoth`, `Merged`).

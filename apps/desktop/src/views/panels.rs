@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::{cell::Cell, collections::HashMap, f32::consts::TAU, rc::Rc, time::Duration};
 
 use aeronote_domain::{DeviceKind, PeerId, SyncState};
@@ -14,10 +15,6 @@ use crate::store::{
     format_relative_time, format_trash_remaining,
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
-use crate::views::morph_button::{
-    MorphDirection, MorphMenuItem, MorphingSplitButtonSpec, render_anchored_morph_overlay,
-    render_anchored_morph_rest,
-};
 use crate::views::motion::{SmoothScroll, Transition, entrance};
 use crate::views::tooltip::OrbitTooltipExt as _;
 use crate::views::{
@@ -298,104 +295,10 @@ fn render_vault_gate_body(
         .into_any_element()
 }
 
-/// Builds a `MorphingSplitButtonSpec` for a paired peer's `[ Sync | ▾ ]` control.
-fn build_peer_sync_spec(
-    store: &Entity<AppStore>,
-    peer_id: &PeerId,
-    online: bool,
-    theme: &OrbitTheme,
-    open: bool,
-    time: f32,
-) -> MorphingSplitButtonSpec {
-    let store_primary = store.clone();
-    let pid_primary = peer_id.clone();
-    let store_toggle = store.clone();
-    let pid_toggle = peer_id.clone();
-    let store_dismiss = store.clone();
-    let store_item_info = store.clone();
-    let pid_item_info = peer_id.clone();
-    let store_item_unpair = store.clone();
-    let pid_item_unpair = peer_id.clone();
-    let suffix = peer_id.short_fingerprint();
-
-    MorphingSplitButtonSpec {
-        primary_id: SharedString::from(format!("sync-peer-btn-{suffix}")),
-        toggle_id: SharedString::from(format!("sync-peer-menu-{suffix}")),
-        primary_icon: "sync",
-        primary_label: Some(SharedString::from("Sync")),
-        primary_tooltip: Some(if online {
-            "Sync now"
-        } else {
-            "Check if device is online"
-        }),
-        height: 34.0,
-        expanded_width: 162.0,
-        direction: MorphDirection::Down,
-        open,
-        time,
-        bg: if online { theme.accent } else { theme.soft },
-        hover_bg: if online {
-            theme.accent_hover
-        } else {
-            theme.hover
-        },
-        fg: if online { theme.on_accent } else { theme.ink },
-        on_primary: Rc::new(move |_, cx| {
-            let pid = pid_primary.clone();
-            store_primary.update(cx, |s, cx| {
-                s.close_dialog(cx);
-                s.sync_with_peer(pid, cx);
-            });
-        }),
-        on_toggle: Rc::new(move |_, cx| {
-            let pid = pid_toggle.clone();
-            store_toggle.update(cx, |s, cx| {
-                if s.dialog == Some(ActiveDialog::PeerSyncMenu(pid.clone())) {
-                    s.close_dialog(cx);
-                } else {
-                    s.open_dialog(ActiveDialog::PeerSyncMenu(pid), cx);
-                }
-            });
-        }),
-        on_dismiss: Rc::new(move |_, cx| {
-            store_dismiss.update(cx, AppStore::close_dialog);
-        }),
-        items: vec![
-            MorphMenuItem {
-                id: SharedString::from(format!("peer-menu-info-{suffix}")),
-                icon: "info",
-                label: SharedString::from("Device info"),
-                fg_override: None,
-                hover_override: None,
-                on_click: Rc::new(move |_, cx| {
-                    let pid = pid_item_info.clone();
-                    store_item_info.update(cx, |s, cx| {
-                        s.open_dialog(ActiveDialog::PeerInfo(pid), cx);
-                    });
-                }),
-            },
-            MorphMenuItem {
-                id: SharedString::from(format!("peer-menu-unpair-{suffix}")),
-                icon: "trash",
-                label: SharedString::from("Unpair"),
-                fg_override: None,
-                hover_override: Some(theme.danger),
-                on_click: Rc::new(move |_, cx| {
-                    let pid = pid_item_unpair.clone();
-                    store_item_unpair.update(cx, |s, cx| {
-                        s.close_dialog(cx);
-                        s.unpair_peer(&pid, cx);
-                    });
-                }),
-            },
-        ],
-    }
-}
-
-/// Renders the Wi-Fi Sync panel with a clear 3-tier Material 3 Expressive hierarchy:
-/// 1. Calm local-device control header (`theme.panel`)
-/// 2. Hero elevated Paired Devices cards (tonal accent when online, elevated panel when offline)
-/// 3. Quiet outlined Nearby Wi-Fi discovery rows (`theme.surface` + hairline border)
+/// Renders the Wi-Fi Sync panel:
+/// 1. Local-device header and pairing controls
+/// 2. Paired device cards (accent-tinted when online)
+/// 3. Nearby Wi-Fi discovery rows
 #[allow(clippy::too_many_lines)]
 pub fn render_sync_panel(
     store: &Entity<AppStore>,
@@ -413,11 +316,6 @@ pub fn render_sync_panel(
     let sync_running = state.sync_running;
     let sync_state = state.sync_state.clone();
     let peers = state.peers.clone();
-    let active_peer_menu = match &state.dialog {
-        Some(ActiveDialog::PeerSyncMenu(pid)) => Some(pid.clone()),
-        _ => None,
-    };
-
     let is_error = matches!(sync_state, SyncState::Error { .. });
     let status_text = match &sync_state {
         SyncState::Syncing { peer_name } => {
@@ -632,7 +530,7 @@ pub fn render_sync_panel(
                     )
                     .child(sync_toggle),
             )
-            // Only show the Material 3 Expressive wavy indicator while actively syncing
+            // Show the wavy indicator only while actively syncing
             .when(is_busy, |el| el.child(render_sync_wave_bar(theme)))
             .child(
                 div()
@@ -708,32 +606,13 @@ pub fn render_sync_panel(
                 }
             };
 
-            let actions_el: AnyElement = if compact {
-                let is_this_open = active_peer_menu.as_ref() == Some(&peer.id);
-                let overlay_active = inputs.menus.peer_sync_visible.as_ref() == Some(&peer.id)
-                    && (is_this_open || inputs.menus.peer_sync_time > 0.0);
-                let spec = build_peer_sync_spec(
-                    store,
-                    &peer.id,
-                    peer.online,
-                    theme,
-                    is_this_open,
-                    if overlay_active {
-                        inputs.menus.peer_sync_time
-                    } else {
-                        0.0
-                    },
-                );
-                let peer_anchor = inputs.menus.peer_anchor(&peer.id);
-                render_anchored_morph_rest(&spec, &peer_anchor, overlay_active)
-            } else {
+            let actions_el: AnyElement = {
                 let suffix = peer.id.short_fingerprint();
                 let store_sync = store.clone();
                 let pid_sync = peer.id.clone();
                 let store_info = store.clone();
                 let pid_info = peer.id.clone();
-                let store_unpair = store.clone();
-                let pid_unpair = peer.id.clone();
+                let anchor = inputs.menus.peer_anchor(&peer.id);
                 let sync_tip = if peer.online {
                     format!("Sync with {}", peer.name)
                 } else {
@@ -776,36 +655,21 @@ pub fn render_sync_panel(
                                 },
                             )),
                     )
-                    .child(icon_btn_tip(
-                        SharedString::from(format!("expanded-info-peer-{suffix}")),
-                        "info",
-                        "Device info",
-                        34.0,
-                        16.0,
+                    .child(anchor.wrap(icon_btn_tip(
+                        SharedString::from(format!("peer-more-{suffix}")),
+                        "more",
+                        "Device actions",
+                        34.,
+                        16.,
                         theme.ink,
                         Some(theme.surface),
                         theme.soft,
                         move |_, _, cx| {
-                            let pid = pid_info.clone();
                             store_info.update(cx, |s, cx| {
-                                s.open_dialog(ActiveDialog::PeerInfo(pid), cx);
+                                s.open_dialog(ActiveDialog::PeerSyncMenu(pid_info.clone()), cx);
                             });
                         },
-                    ))
-                    .child(icon_btn_tip(
-                        SharedString::from(format!("expanded-unpair-peer-{suffix}")),
-                        "trash",
-                        "Unpair device",
-                        34.0,
-                        16.0,
-                        theme.danger,
-                        Some(theme.surface),
-                        theme.danger_bg,
-                        move |_, _, cx| {
-                            let pid = pid_unpair.clone();
-                            store_unpair.update(cx, |s, cx| s.unpair_peer(&pid, cx));
-                        },
-                    ))
+                    )))
                     .into_any_element()
             };
 
@@ -1031,9 +895,7 @@ pub fn render_sync_panel(
         .into_any_element()
 }
 
-/// Renders an authentic 60/120fps Material 3 Expressive wavy indeterminate progress indicator
-/// (`LinearWavyProgressIndicator` parity with Android): traveling 24px sine wave with rounded
-/// caps sweeping smoothly over a flat tonal track with Material 3 stop-gaps.
+/// Animated wavy indeterminate progress bar (24px traveling sine wave matching Android).
 #[allow(clippy::too_many_lines)]
 fn render_sync_wave_bar(theme: &OrbitTheme) -> AnyElement {
     let accent = theme.accent;
@@ -1187,7 +1049,6 @@ pub fn render_mcp_panel(
         .unwrap_or_else(|| format!("http://127.0.0.1:{http_port}/mcp"));
     let vault_unlocked = state.vault_unlocked;
     let mcp_vault = state.mcp_private_allowed;
-    let audit = state.mcp_audit.clone();
     let agent_prompt = state.mcp_agent_setup_prompt();
     let cfg_json = state.mcp_client_config_json();
 
@@ -1211,10 +1072,7 @@ pub fn render_mcp_panel(
             "2",
             "Paste it into Claude, Cursor, or any AI assistant chat and send.",
         ),
-        (
-            "3",
-            "Restart your AI app if it asks. Your notes stay private and local on this computer.",
-        ),
+        ("3", "Restart your AI app if prompted."),
     ];
     let mut steps_col = div().w_full().flex().flex_col().gap(px(9.0));
     for (num, text) in steps {
@@ -1329,7 +1187,7 @@ pub fn render_mcp_panel(
         .child(steps_col)
         .child(setup_actions);
 
-    let controls = expressive_group(
+    let controls = settings_group(
         vec![
             setting_row(
                 Some("server"),
@@ -1386,94 +1244,29 @@ pub fn render_mcp_panel(
         theme,
     );
 
-    // Recent AI activity log
-    let mut audit_group = settings_segment(theme);
-    if audit.is_empty() {
-        audit_group = audit_group.child(
-            div()
-                .p(px(16.0))
-                .text_size(px(12.5))
-                .line_height(px(18.0))
-                .text_color(theme.muted)
-                .child("No activity yet. Once you connect an AI app, actions it takes on your notes will appear here."),
-        );
-    } else {
-        for (idx, entry) in audit.into_iter().take(15).enumerate() {
-            audit_group = audit_group.child(
-                div()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .when(idx > 0, |el| el.border_t_2().border_color(theme.surface))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().flex_none().bg(
-                                if entry.success {
-                                    theme.good
-                                } else {
-                                    theme.danger
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.ink)
-                                    .flex_none()
-                                    .child(entry.tool),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.muted)
-                                    .child(entry.outcome),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.0))
-                            .text_color(theme.muted)
-                            .child(format_relative_time(entry.timestamp)),
-                    ),
-            );
-        }
-    }
-
-    let content = div()
-        .max_w(px(660.0))
-        .w_full()
-        .mx_auto()
-        .flex()
-        .flex_col()
-        .gap(px(if compact { 14.0 } else { 20.0 }))
-        .child(settings_section("Connect an AI app", setup_card, theme))
-        .child(settings_section("Permissions", controls, theme))
-        .child(settings_section("Recent Activity", audit_group, theme));
-
+    let spacing = px(if compact { 14.0 } else { 16.0 });
+    let section = |card: Div| card.flex_none().w_full().max_w(px(660.)).mx_auto();
     div()
         .id("mcp-panel-scroll")
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(if compact { 14.0 } else { 28.0 }))
-        .child(content)
-        .map(|pane| SmoothScroll::new(pane, theme))
+        .flex()
+        .flex_col()
+        .gap(spacing)
+        .px(px(if compact { 14.0 } else { 28.0 }))
+        .pt(spacing)
+        .when(state.mcp_audit.is_empty(), |s| s.pb(spacing))
+        .child(section(settings_section(
+            "Connect an AI app",
+            setup_card,
+            theme,
+        )))
+        .child(section(settings_section("Permissions", controls, theme)))
+        .when(!state.mcp_audit.is_empty(), |pane| {
+            pane.child(section(super::activity::panel(store, theme, compact, cx)).pb(spacing))
+        })
+        .map(|pane| SmoothScroll::retained(pane, &state.mcp_scroll, theme))
         .into_any_element()
 }
 
@@ -1615,7 +1408,7 @@ pub fn render_settings_panel(
             theme,
         ));
     }
-    let appearance = expressive_group(appearance_rows, theme);
+    let appearance = settings_group(appearance_rows, theme);
 
     let st_trash = store.clone();
     let st_retention = store.clone();
@@ -1629,7 +1422,7 @@ pub fn render_settings_panel(
             d => format!("{d} days"),
         }
     };
-    let storage = expressive_group(
+    let storage = settings_group(
         vec![
             setting_row_responsive(
                 Some("folder"),
@@ -1757,7 +1550,7 @@ pub fn render_settings_panel(
         theme,
     );
 
-    let window_tray = expressive_group(
+    let window_tray = settings_group(
         vec![
             setting_row_responsive(
                 Some("monitor"),
@@ -1795,7 +1588,7 @@ pub fn render_settings_panel(
     );
 
     let store_lock_picker = store.clone();
-    let vault_sec = expressive_group(
+    let vault_sec = settings_group(
         vec![
             setting_row(
                 Some("lock"),
@@ -1899,7 +1692,7 @@ pub fn render_settings_panel(
             },
         );
 
-    let lan_sec = expressive_group(
+    let lan_sec = settings_group(
         vec![
             setting_row_responsive(
                 Some("monitor"),
@@ -1962,7 +1755,7 @@ pub fn render_settings_panel(
         },
     );
     let store_updates = store.clone();
-    let updates = expressive_group(
+    let updates = settings_group(
         vec![
             setting_row(
                 Some("download"),
@@ -2036,11 +1829,6 @@ impl MenuAnchor {
             })
             .into_any_element()
     }
-
-    #[must_use]
-    pub fn bounds(&self) -> Bounds<Pixels> {
-        self.0.get()
-    }
 }
 
 #[derive(Default)]
@@ -2048,57 +1836,24 @@ pub(super) struct Dropdowns {
     pub(super) filter: MenuAnchor,
     pub(super) more: MenuAnchor,
     pub(super) tag: MenuAnchor,
-    pub(super) new_note: MenuAnchor,
     lock: MenuAnchor,
     retention: MenuAnchor,
     attachments: MenuAnchor,
     peer_sync: HashMap<PeerId, MenuAnchor>,
-    peer_sync_visible: Option<PeerId>,
-    peer_sync_open: bool,
-    peer_sync_motion: Transition,
-    peer_sync_time: f32,
     visible: Option<ActiveDialog>,
     motion: Transition,
 }
 
-impl ModalInputs {
-    /// Advances the per-peer `MorphingSplitButton` animation once per frame BEFORE rendering
-    /// the sync list and dialog overlay, so both always read identical synchronized state.
-    pub fn advance_peer_sync(&mut self, active: Option<&ActiveDialog>, window: &Window, cx: &App) {
-        self.menus.update_peer_sync(active, window, cx);
-    }
-}
-
 impl Dropdowns {
+    /// When another screen replaces this one, discard the cached popup too.
+    /// Its closing animation would otherwise start when the editor returns.
+    pub(super) fn dismiss_immediately(&mut self) {
+        self.visible = None;
+        self.motion = Transition::default();
+    }
+
     pub(super) fn peer_anchor(&mut self, peer_id: &PeerId) -> MenuAnchor {
         self.peer_sync.entry(peer_id.clone()).or_default().clone()
-    }
-
-    fn update_peer_sync(&mut self, active: Option<&ActiveDialog>, window: &Window, cx: &App) {
-        let active_peer = match active {
-            Some(ActiveDialog::PeerSyncMenu(pid)) => Some(pid.clone()),
-            _ => None,
-        };
-        if let Some(ref pid) = active_peer
-            && self.peer_sync_visible.as_ref() != Some(pid)
-        {
-            self.peer_sync_visible = Some(pid.clone());
-            self.peer_sync_motion = Transition::default();
-        }
-        if self.peer_sync_visible.is_none() {
-            self.peer_sync_open = false;
-            self.peer_sync_time = 0.0;
-            return;
-        }
-        let open = active_peer.is_some();
-        let time = self.peer_sync_motion.advance(open, 280, window, cx);
-        self.peer_sync_open = open;
-        self.peer_sync_time = time;
-        if !open && time <= 0.0 {
-            self.peer_sync_visible = None;
-            self.peer_sync_open = false;
-            self.peer_sync_time = 0.0;
-        }
     }
 
     fn update(
@@ -2111,6 +1866,7 @@ impl Dropdowns {
             if !matches!(
                 dialog,
                 ActiveDialog::TagFilterMenu
+                    | ActiveDialog::PeerSyncMenu(_)
                     | ActiveDialog::NoteMoreMenu(_)
                     | ActiveDialog::CardContextMenu { .. }
                     | ActiveDialog::TextContextMenu { .. }
@@ -2140,7 +1896,7 @@ impl Dropdowns {
     }
 }
 
-/// Renders any active Orbit dropdown menu (anchored, no dark scrim), morphing Peer Sync menu,
+/// Renders any active Orbit dropdown menu (anchored, no dark scrim),
 /// or modal dialog on top of the current window.
 #[allow(clippy::too_many_lines)]
 pub fn render_active_dialog(
@@ -2152,24 +1908,6 @@ pub fn render_active_dialog(
     cx: &App,
 ) -> Option<AnyElement> {
     let active = store.read(cx).dialog.clone();
-
-    // MorphingSplitButton overlay for per-peer `[ Sync | ▾ ]` menu (already advanced at top of render)
-    if let Some(pid) = inputs.menus.peer_sync_visible.clone() {
-        let open = inputs.menus.peer_sync_open;
-        let time = inputs.menus.peer_sync_time;
-        if open || time > 0.0 {
-            let anchor = inputs.menus.peer_anchor(&pid);
-            let peer_online = store.read(cx).peers.iter().any(|p| p.id == pid && p.online);
-            let spec = build_peer_sync_spec(store, &pid, peer_online, theme, open, time);
-            return render_anchored_morph_overlay(
-                &spec,
-                &anchor,
-                true,
-                if compact { 22.0 } else { 18.0 },
-                theme,
-            );
-        }
-    }
 
     let (dialog, progress) = inputs.menus.update(active.as_ref(), window, cx)?;
     let store_close = store.clone();
@@ -2184,6 +1922,50 @@ pub fn render_active_dialog(
         ))
     };
     match dialog {
+        ActiveDialog::PeerSyncMenu(pid) => {
+            let anchor = inputs.menus.peer_anchor(&pid);
+            let info = store.clone();
+            let device = pid.clone();
+            let unpair = store.clone();
+            let menu = menu_stack(
+                vec![
+                    vec![menu_item(
+                        "device-info",
+                        "Device info",
+                        "info",
+                        None,
+                        theme.ink,
+                        theme.select,
+                        true,
+                        theme,
+                        move |_, _, cx| {
+                            info.update(cx, |s, cx| {
+                                s.open_dialog(ActiveDialog::PeerInfo(device.clone()), cx);
+                            });
+                        },
+                    )],
+                    vec![menu_item(
+                        "device-unpair",
+                        "Unpair",
+                        "trash",
+                        None,
+                        theme.danger,
+                        theme.danger_bg,
+                        true,
+                        theme,
+                        move |_, _, cx| {
+                            unpair.update(cx, |s, cx| {
+                                s.close_dialog(cx);
+                                s.unpair_peer(&pid, cx);
+                            });
+                        },
+                    )],
+                ],
+                188.,
+                theme,
+            );
+            return popup(menu, &anchor, true);
+        }
         ActiveDialog::TagFilterMenu => {
             let (tags, active_tag, tab, in_vault) = {
                 let s = store.read(cx);
@@ -2191,233 +1973,60 @@ pub fn render_active_dialog(
             };
             let store_all = store.clone();
 
-            let mut menu = dropdown_card(theme)
-                .w(px(236.0))
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .pt(px(4.0))
-                        .pb(px(6.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted)
-                        .child("Filter by tag"),
-                )
-                .child(dropdown_item(
-                    "tag-filter-all",
-                    super::all_notes_filter_label(tab, in_vault),
-                    "grid",
-                    if active_tag.is_none() {
-                        theme.accent
-                    } else {
-                        theme.ink
-                    },
-                    active_tag.is_none(),
-                    theme,
-                    move |_, _, cx| {
-                        store_all.update(cx, |s, cx| s.set_tag_filter(None, cx));
-                    },
-                ));
-
+            let mut groups = vec![vec![dropdown_item(
+                "tag-filter-all",
+                super::all_notes_filter_label(tab, in_vault),
+                "grid",
+                theme.ink,
+                active_tag.is_none(),
+                theme,
+                move |_, _, cx| {
+                    store_all.update(cx, |s, cx| {
+                        s.close_dialog(cx);
+                        s.set_tag_filter(None, cx);
+                    });
+                },
+            )]];
+            let mut list = div()
+                .id("tag-filter-scroll")
+                .max_h(px(228.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(2.));
             if tags.is_empty() {
-                menu = menu.child(
+                list = list.child(
                     div()
-                        .px(px(10.0))
-                        .py(px(10.0))
-                        .text_size(px(12.5))
+                        .p(px(10.))
                         .text_color(theme.muted)
                         .child("No tags yet"),
                 );
-            } else {
-                let mut scroll_list = div()
-                    .id("tag-filter-scroll")
-                    .max_h(px(228.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
-                for (idx, (tag, count)) in tags.into_iter().enumerate() {
-                    let store_t = store.clone();
-                    let is_on = active_tag.as_deref() == Some(tag.as_str());
-                    let tag_clone = tag.clone();
-                    let dot_color = theme.tag_fg(&tag);
-                    let hover_bg = if is_on { theme.select } else { theme.soft };
-                    scroll_list = scroll_list.child(
-                        div()
-                            .id(("tag-filter-item", idx))
-                            .w_full()
-                            .h(px(36.0))
-                            .flex_none()
-                            .px(px(10.0))
-                            .rounded(px(12.0))
-                            .when(is_on, |el| el.bg(theme.select))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(9.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_, _, cx| {
-                                store_t.update(cx, |s, cx| {
-                                    s.set_tag_filter(Some(tag_clone.clone()), cx);
-                                });
-                            })
-                            .child(
-                                div()
-                                    .w(px(8.0))
-                                    .h(px(8.0))
-                                    .rounded_full()
-                                    .bg(dot_color)
-                                    .flex_none(),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(13.0))
-                                    .font_weight(if is_on {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if is_on { theme.accent } else { theme.ink })
-                                    .child(format!("#{tag}")),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.0))
-                                    .h(px(20.0))
-                                    .rounded_full()
-                                    .bg(if is_on { theme.surface } else { theme.soft })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(11.0))
-                                    .text_color(if is_on { theme.accent } else { theme.muted })
-                                    .child(count.to_string()),
-                            ),
-                    );
-                }
-                menu = menu
-                    .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(theme.line))
-                    .child(SmoothScroll::bounded(scroll_list, theme));
             }
-
-            return popup(menu, &inputs.menus.filter, !compact);
-        }
-        ActiveDialog::NoteMoreMenu(note_id) => {
-            let store_resolve = store.clone();
-            let store_pin = store.clone();
-            let store_done = store.clone();
-            let store_copy = store.clone();
-            let store_export = store.clone();
-            let store_del = store.clone();
-            let (is_pinned, is_done, is_private, has_conflict) = {
-                let s = store.read(cx);
-                let (p, d, priv_note) = s.active_note.as_ref().map_or((false, false, false), |n| {
-                    (n.frontmatter.pinned, n.frontmatter.done, n.is_private())
-                });
-                (p, d, priv_note, s.note_has_conflict(note_id))
-            };
-
-            let menu = dropdown_card(theme)
-                .w(px(218.0))
-                .when(has_conflict, |el| {
-                    el.child(dropdown_item(
-                        "more-resolve-conflict",
-                        "Resolve conflict",
-                        "warning",
-                        theme.warn,
-                        false,
-                        theme,
-                        move |_, _, cx| {
-                            store_resolve.update(cx, |s, cx| {
-                                s.enter_resolve_conflict(note_id, compact, cx);
-                            });
-                        },
-                    ))
-                    .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(theme.line))
-                })
-                .when(!is_done, |el| {
-                    el.child(dropdown_item(
-                        "more-toggle-pin",
-                        if is_pinned { "Unpin note" } else { "Pin note" },
-                        "pin",
-                        theme.ink,
-                        false,
-                        theme,
-                        move |_, _, cx| {
-                            store_pin.update(cx, |s, cx| {
-                                s.toggle_pin(note_id, cx);
-                            });
-                        },
-                    ))
-                })
-                .child(dropdown_item(
-                    "more-toggle-done",
-                    if is_done { "Unarchive" } else { "Archive" },
-                    if is_done { "restore" } else { "archive" },
-                    theme.ink,
-                    false,
+            for (idx, (tag, count)) in tags.into_iter().enumerate() {
+                let target = store.clone();
+                list = list.child(dropdown_item(
+                    ("tag-filter-item", idx),
+                    format!("#{tag}  ·  {count}"),
+                    "tag",
+                    theme.tag_fg(&tag),
+                    active_tag.as_ref() == Some(&tag),
                     theme,
                     move |_, _, cx| {
-                        store_done.update(cx, |s, cx| {
+                        target.update(cx, |s, cx| {
                             s.close_dialog(cx);
-                            s.toggle_done(note_id, cx);
-                        });
-                    },
-                ))
-                .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(theme.line))
-                .child(dropdown_item(
-                    "more-copy-md",
-                    "Copy note",
-                    "copy",
-                    theme.ink,
-                    false,
-                    theme,
-                    move |_, _, cx| {
-                        store_copy.update(cx, |s, cx| {
-                            s.close_dialog(cx);
-                            s.copy_active_note(cx);
-                        });
-                    },
-                ))
-                .when(!is_private, |el| {
-                    el.child(dropdown_item(
-                        "more-export-md",
-                        "Export note",
-                        "download",
-                        theme.ink,
-                        false,
-                        theme,
-                        move |_, _, cx| {
-                            store_export.update(cx, |s, cx| {
-                                s.close_dialog(cx);
-                                s.export_active_note(cx);
-                            });
-                        },
-                    ))
-                })
-                .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(theme.line))
-                .child(dropdown_item(
-                    "more-delete-note",
-                    "Delete note",
-                    "trash",
-                    theme.danger,
-                    false,
-                    theme,
-                    move |_, _, cx| {
-                        store_del.update(cx, |s, cx| {
-                            s.open_dialog(ActiveDialog::ConfirmDelete(note_id), cx);
+                            s.set_tag_filter(Some(tag.clone()), cx);
                         });
                     },
                 ));
-
-            return popup(menu, &inputs.menus.more, compact);
+            }
+            groups.push(vec![SmoothScroll::bounded(list, theme).into_any_element()]);
+            return popup(
+                menu_stack(groups, 236., theme),
+                &inputs.menus.filter,
+                !compact,
+            );
         }
-        ActiveDialog::CardContextMenu { note_id, pos } => {
+        ActiveDialog::NoteMoreMenu(note_id) | ActiveDialog::CardContextMenu { note_id, .. } => {
             let store_resolve = store.clone();
             let store_pin = store.clone();
             let store_done = store.clone();
@@ -2444,7 +2053,7 @@ pub fn render_active_dialog(
 
             let mut groups: Vec<Vec<AnyElement>> = Vec::new();
             if has_conflict {
-                groups.push(vec![expressive_menu_item(
+                groups.push(vec![menu_item(
                     "card-ctx-resolve-conflict",
                     "Resolve conflict",
                     "warning",
@@ -2455,14 +2064,14 @@ pub fn render_active_dialog(
                     theme,
                     move |_, _, cx| {
                         store_resolve.update(cx, |s, cx| {
-                            s.enter_resolve_conflict(note_id, compact, cx);
+                            s.enter_resolve_conflict(note_id, cx);
                         });
                     },
                 )]);
             }
             let mut primary_group = Vec::new();
             if !is_done {
-                primary_group.push(expressive_menu_item(
+                primary_group.push(menu_item(
                     "card-ctx-toggle-pin",
                     if is_pinned { "Unpin note" } else { "Pin note" },
                     "pin",
@@ -2486,7 +2095,7 @@ pub fn render_active_dialog(
                     },
                 ));
             }
-            primary_group.push(expressive_menu_item(
+            primary_group.push(menu_item(
                 "card-ctx-toggle-done",
                 if is_done { "Unarchive" } else { "Archive" },
                 if is_done { "restore" } else { "archive" },
@@ -2503,7 +2112,7 @@ pub fn render_active_dialog(
                 },
             ));
             groups.push(primary_group);
-            let mut transfer_group = vec![expressive_menu_item(
+            let mut transfer_group = vec![menu_item(
                 "card-ctx-copy",
                 "Copy note",
                 "copy",
@@ -2520,7 +2129,7 @@ pub fn render_active_dialog(
                 },
             )];
             if !is_private {
-                transfer_group.push(expressive_menu_item(
+                transfer_group.push(menu_item(
                     "card-ctx-export",
                     "Export note",
                     "download",
@@ -2538,7 +2147,7 @@ pub fn render_active_dialog(
                 ));
             }
             groups.push(transfer_group);
-            groups.push(vec![expressive_menu_item(
+            groups.push(vec![menu_item(
                 "card-ctx-delete",
                 "Delete note",
                 "trash",
@@ -2554,7 +2163,10 @@ pub fn render_active_dialog(
                 },
             )]);
 
-            let menu = expressive_menu_stack(groups, 224.0, theme);
+            let menu = menu_stack(groups, 224.0, theme);
+            let ActiveDialog::CardContextMenu { pos, .. } = dialog else {
+                return popup(menu, &inputs.menus.more, compact);
+            };
             return Some(cursor_context_menu_backdrop(
                 store.clone(),
                 menu,
@@ -2578,7 +2190,7 @@ pub fn render_active_dialog(
 
             let mut groups = vec![
                 vec![
-                    expressive_menu_item(
+                    menu_item(
                         "txt-ctx-cut",
                         "Cut",
                         "scissors",
@@ -2598,7 +2210,7 @@ pub fn render_active_dialog(
                             }
                         },
                     ),
-                    expressive_menu_item(
+                    menu_item(
                         "txt-ctx-copy",
                         "Copy",
                         "copy",
@@ -2618,7 +2230,7 @@ pub fn render_active_dialog(
                             }
                         },
                     ),
-                    expressive_menu_item(
+                    menu_item(
                         "txt-ctx-paste",
                         "Paste",
                         "clipboard",
@@ -2639,7 +2251,7 @@ pub fn render_active_dialog(
                         },
                     ),
                 ],
-                vec![expressive_menu_item(
+                vec![menu_item(
                     "txt-ctx-select-all",
                     "Select all",
                     "select",
@@ -2661,7 +2273,7 @@ pub fn render_active_dialog(
                 )],
             ];
             if is_editor {
-                groups.push(vec![expressive_menu_item(
+                groups.push(vec![menu_item(
                     "txt-ctx-preview",
                     "Preview note",
                     "eye",
@@ -2679,7 +2291,7 @@ pub fn render_active_dialog(
                 )]);
             }
 
-            let menu = expressive_menu_stack(groups, 224.0, theme);
+            let menu = menu_stack(groups, 224.0, theme);
             return Some(cursor_context_menu_backdrop(
                 store.clone(),
                 menu,
@@ -2700,7 +2312,7 @@ pub fn render_active_dialog(
             let store_edit = store.clone();
             let has_selection = !selected_text.is_empty();
             let primary_copy = if has_selection {
-                expressive_menu_item(
+                menu_item(
                     "prev-ctx-copy",
                     "Copy",
                     "copy",
@@ -2718,7 +2330,7 @@ pub fn render_active_dialog(
                     },
                 )
             } else {
-                expressive_menu_item(
+                menu_item(
                     "prev-ctx-copy-note",
                     "Copy note",
                     "copy",
@@ -2738,7 +2350,7 @@ pub fn render_active_dialog(
 
             let mut copy_group = vec![primary_copy];
             if let Some(code) = code_block {
-                copy_group.push(expressive_menu_item(
+                copy_group.push(menu_item(
                     "prev-ctx-copy-code",
                     "Copy code block",
                     "code",
@@ -2756,7 +2368,7 @@ pub fn render_active_dialog(
                     },
                 ));
             }
-            copy_group.push(expressive_menu_item(
+            copy_group.push(menu_item(
                 "prev-ctx-select-all",
                 "Select all",
                 "select",
@@ -2773,7 +2385,7 @@ pub fn render_active_dialog(
 
             let groups = vec![
                 copy_group,
-                vec![expressive_menu_item(
+                vec![menu_item(
                     "prev-ctx-edit",
                     "Edit note",
                     "pencil",
@@ -2791,7 +2403,7 @@ pub fn render_active_dialog(
                 )],
             ];
 
-            let menu = expressive_menu_stack(groups, 224.0, theme);
+            let menu = menu_stack(groups, 224.0, theme);
             return Some(cursor_context_menu_backdrop(
                 store.clone(),
                 menu,
@@ -2814,7 +2426,7 @@ pub fn render_active_dialog(
 
             let mut groups: Vec<Vec<AnyElement>> = Vec::new();
             if !is_private {
-                groups.push(vec![expressive_menu_item(
+                groups.push(vec![menu_item(
                     "img-ctx-open",
                     "Open in viewer",
                     "external-link",
@@ -2832,7 +2444,7 @@ pub fn render_active_dialog(
                 )]);
             }
             groups.push(vec![
-                expressive_menu_item(
+                menu_item(
                     "img-ctx-copy",
                     "Copy image",
                     "copy",
@@ -2848,7 +2460,7 @@ pub fn render_active_dialog(
                         });
                     },
                 ),
-                expressive_menu_item(
+                menu_item(
                     "img-ctx-save",
                     "Save image as…",
                     "download",
@@ -2866,7 +2478,7 @@ pub fn render_active_dialog(
                 ),
             ]);
 
-            let menu = expressive_menu_stack(groups, 218.0, theme);
+            let menu = menu_stack(groups, 218.0, theme);
             return Some(cursor_context_menu_backdrop(
                 store.clone(),
                 menu,
@@ -2888,8 +2500,9 @@ pub fn render_active_dialog(
                 (s.tags.clone(), active_set)
             };
 
-            let mut popover = dropdown_card(theme)
-                .w(px(278.0))
+            let popover = div()
+                .flex()
+                .flex_col()
                 .p(px(12.0))
                 .gap(px(10.0))
                 .child(
@@ -2931,67 +2544,39 @@ pub fn render_active_dialog(
                         )),
                 );
 
+            let mut groups = vec![vec![popover.into_any_element()]];
             if !existing_tags.is_empty() {
-                let mut chips = div().w_full().flex().flex_row().flex_wrap().gap(px(6.0));
-                for (idx, (tag, _)) in existing_tags.into_iter().take(12).enumerate() {
-                    let already = active_tags.iter().any(|t| t == &tag);
-                    let store_pick = store.clone();
-                    let tag_pick = tag.clone();
-                    let dot = theme.tag_fg(&tag);
-                    let hover = theme.select;
-                    chips = chips.child(
-                        div()
-                            .id(("dlg-quick-tag", idx))
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded_full()
-                            .bg(if already { theme.select } else { theme.surface })
-                            .border_1()
-                            .border_color(if already { theme.accent } else { theme.line })
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.0))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if already { theme.accent } else { theme.ink })
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover))
-                            .on_click(move |_, _, cx| {
-                                store_pick.update(cx, |s, cx| {
-                                    if already {
-                                        s.remove_tag_from_active(&tag_pick, cx);
-                                    } else {
-                                        s.add_tag_to_active(&tag_pick, cx);
-                                    }
-                                });
-                            })
-                            .child(if already {
-                                orbit_icon("check", 12.0, theme.accent)
-                            } else {
-                                div()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(dot)
-                                    .into_any_element()
-                            })
-                            .child(format!("#{tag}")),
-                    );
+                let mut list = div()
+                    .id("add-tag-scroll")
+                    .max_h(px(228.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                for (idx, (tag, _)) in existing_tags.into_iter().enumerate() {
+                    let already = active_tags.contains(&tag);
+                    let target = store.clone();
+                    list = list.child(dropdown_item(
+                        ("dlg-quick-tag", idx),
+                        format!("#{tag}"),
+                        "tag",
+                        theme.tag_fg(&tag),
+                        already,
+                        theme,
+                        move |_, _, cx| {
+                            target.update(cx, |s, cx| {
+                                if already {
+                                    s.remove_tag_from_active(&tag, cx);
+                                } else {
+                                    s.add_tag_to_active(&tag, cx);
+                                }
+                            });
+                        },
+                    ));
                 }
-                popover = popover
-                    .child(div().w_full().h(px(1.0)).bg(theme.line))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted)
-                            .child("Existing tags"),
-                    )
-                    .child(chips);
+                groups.push(vec![SmoothScroll::bounded(list, theme).into_any_element()]);
             }
-
-            return popup(popover, &inputs.menus.tag, false);
+            return popup(menu_stack(groups, 278., theme), &inputs.menus.tag, false);
         }
         ActiveDialog::SettingsPicker(kind) => {
             let cur_lock = store.read(cx).settings.auto_lock_minutes;
@@ -3000,7 +2585,7 @@ pub fn render_active_dialog(
                 SettingsPickerKind::Attachments => "Clean unused attachments after",
                 SettingsPickerKind::AutoLock => "Auto-lock",
             };
-            let mut menu = dropdown_card(theme).w(px(236.0)).child(
+            let mut menu = div().flex().flex_col().gap(px(2.)).child(
                 div()
                     .px(px(10.0))
                     .pt(px(4.0))
@@ -3090,7 +2675,11 @@ pub fn render_active_dialog(
                 SettingsPickerKind::Attachments => &inputs.menus.attachments,
                 SettingsPickerKind::AutoLock => &inputs.menus.lock,
             };
-            return popup(menu, anchor, true);
+            return popup(
+                menu_stack(vec![vec![menu.into_any_element()]], 236., theme),
+                anchor,
+                true,
+            );
         }
         _ => {}
     }
@@ -3098,7 +2687,6 @@ pub fn render_active_dialog(
     // 2. True modal dialogs (PIN dialpad, device pairing, conflict diff, destructive confirmation)
     let inner: AnyElement = match dialog {
         ActiveDialog::AddTag
-        | ActiveDialog::NewNoteMenu
         | ActiveDialog::PeerSyncMenu(_)
         | ActiveDialog::TagFilterMenu
         | ActiveDialog::NoteMoreMenu(_)
@@ -3938,6 +3526,44 @@ pub fn render_active_dialog(
                     .into_any_element(),
             )
         }
+        ActiveDialog::ConfirmEmptyArchive { ids, retained, .. } => {
+            let target = store.clone();
+            let count = ids.len();
+            let noun = if count == 1 { "note" } else { "notes" };
+            let mut message =
+                format!("Move {count} archived {noun} to Trash on all synced devices?");
+            if retained == 1 {
+                message.push_str(" One note has different versions and will stay here.");
+            } else if retained > 1 {
+                let _ = write!(
+                    message,
+                    " {retained} notes have different versions and will stay here."
+                );
+            }
+            let confirm = pill_btn(
+                "empty-confirm",
+                "Move to Trash",
+                Some("trash"),
+                38.,
+                theme.danger,
+                theme.on_accent,
+                None,
+                theme.danger,
+                move |_, _, cx| target.update(cx, AppStore::empty_archive),
+            );
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(message)
+                .child(confirm);
+            dialog_shell(
+                "Empty archive?",
+                theme,
+                store_close,
+                body.into_any_element(),
+            )
+        }
         ActiveDialog::ConfirmBulkDelete => {
             let (count, single_title) = {
                 let state = store.read(cx);
@@ -4065,9 +3691,8 @@ fn cursor_context_menu_backdrop(
         .into_any_element()
 }
 
-/// Official Material 3 Expressive segmented menu stack: borderless elevated tonal group cards
-/// (`20px` outer corners, `7px` inner seams, `4px` gap between groups, zero 1px divider lines).
-fn expressive_menu_stack(groups: Vec<Vec<AnyElement>>, width: f32, theme: &OrbitTheme) -> Div {
+/// Grouped dropdown/context menu stack (`20px` outer corners, `7px` inner corners, `4px` gap).
+fn menu_stack(groups: Vec<Vec<AnyElement>>, width: f32, theme: &OrbitTheme) -> Div {
     let non_empty: Vec<Vec<AnyElement>> = groups.into_iter().filter(|g| !g.is_empty()).collect();
     let count = non_empty.len();
     let mut stack = div()
@@ -4101,10 +3726,9 @@ fn expressive_menu_stack(groups: Vec<Vec<AnyElement>>, width: f32, theme: &Orbit
     stack
 }
 
-/// Tactile Material 3 Expressive menu item with full-pill hover fill, press corner morphing
-/// (`16px → 9px`), and borderless tonal shortcut keycap pills.
+/// Menu row with pill hover highlight, press corner tightening (`16px -> 9px`), and optional shortcut badge.
 #[allow(clippy::too_many_arguments)]
-fn expressive_menu_item(
+fn menu_item(
     id: impl Into<gpui::ElementId>,
     label: impl Into<gpui::SharedString>,
     icon_name: &str,
@@ -4172,6 +3796,7 @@ fn dropdown_backdrop(
     };
     div()
         .id("dropdown-backdrop")
+        .debug_selector(|| "dropdown-backdrop".into())
         .absolute()
         .inset_0()
         .occlude()
@@ -4193,20 +3818,6 @@ fn dropdown_backdrop(
         .into_any_element()
 }
 
-fn dropdown_card(theme: &OrbitTheme) -> Div {
-    div()
-        .p(px(6.0))
-        .occlude()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.frame)
-        .shadow_lg()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn dropdown_item(
     id: impl Into<gpui::ElementId>,
@@ -4217,38 +3828,24 @@ fn dropdown_item(
     theme: &OrbitTheme,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover_bg = if selected { theme.select } else { theme.soft };
+    let fg = if selected { theme.accent } else { fg };
     div()
-        .id(id)
-        .w_full()
-        .h(px(37.0))
-        .flex_none()
-        .px(px(10.0))
-        .rounded(px(13.0))
-        .when(selected, |el| el.bg(theme.select))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .text_size(px(13.0))
-        .font_weight(if selected {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_click(on_click)
-        .child(orbit_icon(icon_name, 16.0, fg))
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
-        .when(selected, |el| {
-            el.child(orbit_icon("check", 14.0, theme.accent))
-        })
+        .when(selected, |s| s.rounded(px(16.)).bg(theme.select))
+        .child(menu_item(
+            id,
+            label,
+            if selected { "check" } else { icon_name },
+            None,
+            fg,
+            theme.soft,
+            true,
+            theme,
+            on_click,
+        ))
         .into_any_element()
 }
 
-/// Borderless Material 3 Expressive Filled Tonal button for inline Settings actions.
+/// Filled tonal button for inline Settings actions.
 fn tonal_action_btn(
     id: &'static str,
     label: &str,
@@ -4278,7 +3875,7 @@ fn tonal_action_btn(
         .into_any_element()
 }
 
-/// Borderless Material 3 Expressive tonal value picker pill (zero wireframe outline).
+/// Tonal value picker button with an animated chevron.
 fn dropdown_picker_btn(
     id: &'static str,
     open: bool,
@@ -4322,9 +3919,8 @@ struct ConnectedSegment {
     on_click: Rc<dyn Fn(&mut App)>,
 }
 
-/// Official Material 3 Expressive Connected Button Group (single-select):
-/// borderless tonal segments with rounded outer ends (`17px`), connected inner seams (`6px`),
-/// and spring-animated shape, padding, and color morphing to a full pill (`17px`) when selected.
+/// Single-select connected button group (`17px` outer corners, `6px` inner corners,
+/// animating to a full pill when selected).
 fn connected_button_group(
     segments: Vec<ConnectedSegment>,
     full_width: bool,
@@ -4398,9 +3994,7 @@ fn connected_button_group(
     row.into_any_element()
 }
 
-/// Material 3 Expressive separated multi-select Filter Chips (`[ ✓ Compact ]  [ Full ]`):
-/// clearly distinguished from single-select Connected Button Groups by spacing, leading animated
-/// checkmark, tonal highlight, and pill-to-chip (`17px ↔ 10px`) spring shape morphing.
+/// Multi-select filter chips (`[ ✓ Compact ]  [ Full ]`) with animated checkmark and corner morph.
 fn multi_select_chips(
     segments: Vec<ConnectedSegment>,
     full_width: bool,
@@ -4586,9 +4180,8 @@ fn settings_section(title: &str, card: Div, theme: &OrbitTheme) -> Div {
         .child(card)
 }
 
-/// Material 3 Expressive segmented card stack (`20px` outer corners, `6px` inner corners,
-/// `3px` gap between cards, zero horizontal divider lines, matching Android Settings 1:1).
-fn expressive_group(rows: Vec<Div>, theme: &OrbitTheme) -> Div {
+/// Stacked settings cards (`20px` outer corners, `6px` inner corners, `3px` gap between rows).
+fn settings_group(rows: Vec<Div>, theme: &OrbitTheme) -> Div {
     let count = rows.len();
     let mut stack = div().w_full().flex().flex_col().gap(px(3.0));
     for (idx, row) in rows.into_iter().enumerate() {

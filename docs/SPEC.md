@@ -46,7 +46,8 @@ updated_at: 2026-12-13T14:22:10Z
 ---
 ```
 
-- The Archive action sets `done: true` and moves public notes into `archive/<slug>.md`. Unarchive clears `done` and moves the note back to the vault root. Both preserve the original note ID and sync history.
+- **Archive & Undo:** Archiving sets `done: true`, clears `pinned`, and moves public notes into `archive/<slug>.md`; unarchiving clears `done` and moves the file back to the vault root while keeping the original note ID and sync history. An in-memory Undo receipt records the prior `done`/`pinned` state and post-action content hash so Undo skips any note modified afterward.
+- **Empty archive:** Rechecks each confirmed note ID's scope, archive state, and conflict status under the write lock before moving it to Trash. Each deletion records its unique Trash key, and Undo restores entries with fresh `NoteId`s so earlier deletion tombstones cannot re-delete them.
 - **`id`:** UUIDv7 (time-ordered, stable across external file renames).
 - **Unknown YAML keys:** Preserved verbatim on round-trip writes.
 - **External plain `.md` files:** Assigned a UUIDv7 `id` on discovery; title inferred from the first `# H1` or filename.
@@ -103,6 +104,7 @@ updated_at: 2026-12-13T14:22:10Z
   - Concurrent public edit → HLC per-field frontmatter merge (tag set union) + `diffy::merge(base, local, remote)`. Overlapping body conflicts keep local intact and write `<slug> (conflict <peer>-<YYYY-MM-DD>).md` (`conflict_of: <id>`).
   - Concurrent locked private edit → both ciphertexts preserved (`private/<uuid>.conflict.<peer>.md.enc`) until unlocked.
   - Edit vs. delete → a newer edit wins; a newer deletion only removes the note if it matches the exact revision the deleting device saw, otherwise the live content is preserved as a recoverable copy.
+- **Inline conflict resolution:** Each conflict view carries a BLAKE3 revision digest of the primary note and its ordered conflict copies (ID + content hash). Saving validates that revision under the same write lock used by local edits and incoming sync, rejecting stale saves if any version was added, removed, changed, or failed to read. When a conflict copy's body matches the primary after normalizing line endings, the engine keeps the primary's formatting, merges tags, and retires only the matching copy.
 - **Forwarded deletions:** A device that never held the note stores the deleted revision's digest in the local tombstone's `content_hash` (or zeros if unknown). Over the wire, tombstones always send a zero `content_hash` and carry the deleted revision digest in `base_hash`, so deleted file bytes never need to be relayed.
 - **Synced path validation:** Incoming sync writes and deletes are validated against strict per-kind allowlists (`<slug>.md` or `archive/<slug>.md` for public notes, `private/vault.key` or `private/<name>.md.enc` for private entries, `attachments/*` and `private/attachments/*` for images) and reject path traversal, backslashes, drive prefixes, and `.aeronote/` paths.
 - **Tombstone GC:** Tombstones replicate deletions across peers and are pruned after `90` days (`TOMBSTONE_RETENTION_DAYS = 90`).
@@ -118,9 +120,9 @@ updated_at: 2026-12-13T14:22:10Z
 
 ### Security Boundary
 
-- Write tools are **disabled by default** (`mcp_allow_writes = false`) and require explicitly enabling **Allow writes** in Settings.
-- Private Vault notes are **strictly excluded by default**; access requires both explicit opt-in (**Allow MCP access to Private Vault**) *and* an actively unlocked vault session. Locking immediately revokes MCP access.
-- Every tool call is recorded in an in-memory audit ring buffer shown in Desktop's MCP panel.
+- Write tools are **disabled by default** (`mcp_allow_writes = false`) and require explicitly enabling **Allow editing notes** in **AI Assistant (MCP)**.
+- Private Vault notes are **excluded by default**; access requires both explicit opt-in (**Include private notes**) *and* an actively unlocked vault session. Locking immediately revokes MCP access, including private conflict listing and resolution.
+- The desktop MCP panel shows up to 40 recent requests from the current in-memory session, grouping consecutive identical reads and omitting search terms, private titles, and raw errors.
 - Notes created or modified through MCP are stamped as AI-edited (`agent_written = true`).
 
 ### Exposed Tools (JSON Schema 2020-12 via `rmcp` + `schemars`)
