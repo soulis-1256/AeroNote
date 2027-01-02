@@ -351,6 +351,8 @@ pub struct AppStore {
     vault_change_old_pin: String,
     vault_change_new_pin: String,
     pub vault_error: Option<String>,
+    pub vault_error_at: Option<Instant>,
+    pub vault_last_key: Option<(char, Instant)>,
     pub vault_remaining_secs: Option<u64>,
 
     // Pure-LAN Sync state
@@ -478,6 +480,8 @@ impl AppStore {
             vault_change_old_pin: String::new(),
             vault_change_new_pin: String::new(),
             vault_error: None,
+            vault_error_at: None,
+            vault_last_key: None,
             vault_remaining_secs: None,
             sync_running: false,
             sync_state: SyncState::Idle,
@@ -585,6 +589,8 @@ impl AppStore {
         self.pair_busy = false;
         self.pair_error = None;
         self.vault_error = None;
+        self.vault_error_at = None;
+        self.vault_last_key = None;
         self.vault_gate_mode = VaultGateMode::UnlockOrSetup;
         self.vault_pin_input.clear();
         self.vault_pin_confirm.clear();
@@ -1230,6 +1236,8 @@ impl AppStore {
         self.vault_change_old_pin.clear();
         self.vault_change_new_pin.clear();
         self.vault_error = None;
+        self.vault_error_at = None;
+        self.vault_last_key = None;
         self.open_dialog(
             ActiveDialog::VaultGate {
                 create_after_unlock,
@@ -1247,6 +1255,8 @@ impl AppStore {
         self.vault_change_old_pin.clear();
         self.vault_change_new_pin.clear();
         self.vault_error = None;
+        self.vault_error_at = None;
+        self.vault_last_key = None;
         self.open_dialog(
             ActiveDialog::VaultGate {
                 create_after_unlock: false,
@@ -2497,8 +2507,16 @@ impl AppStore {
     // Private Vault actions (4-digit PIN)
     // -------------------------------------------------------------------------
 
+    fn set_vault_error(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.vault_error = Some(msg.into());
+        self.vault_error_at = Some(Instant::now());
+        cx.notify();
+    }
+
     pub fn vault_push_digit(&mut self, digit: char, cx: &mut Context<Self>) {
         self.vault_error = None;
+        self.vault_error_at = None;
+        self.vault_last_key = Some((digit, Instant::now()));
         if self.vault_setup_confirming {
             if self.vault_pin_confirm.len() < 4 {
                 self.vault_pin_confirm.push(digit);
@@ -2511,6 +2529,8 @@ impl AppStore {
 
     pub fn vault_backspace(&mut self, cx: &mut Context<Self>) {
         self.vault_error = None;
+        self.vault_error_at = None;
+        self.vault_last_key = Some(('\x08', Instant::now()));
         if self.vault_setup_confirming {
             self.vault_pin_confirm.pop();
         } else {
@@ -2524,8 +2544,7 @@ impl AppStore {
         match self.vault_gate_mode {
             VaultGateMode::ChangePinCurrent => {
                 if self.vault_pin_input.len() != 4 {
-                    self.vault_error = Some("Enter your current 4-digit PIN".to_owned());
-                    cx.notify();
+                    self.set_vault_error("Enter your current 4-digit PIN", cx);
                     return;
                 }
                 let pin = self.vault_pin_input.clone();
@@ -2534,47 +2553,44 @@ impl AppStore {
                         self.vault_change_old_pin = pin;
                         self.vault_pin_input.clear();
                         self.vault_error = None;
+                        self.vault_error_at = None;
                         self.vault_gate_mode = VaultGateMode::ChangePinNew;
                         cx.notify();
                     }
                     Ok(false) => {
                         self.vault_pin_input.clear();
-                        self.vault_error = Some("Incorrect PIN".to_owned());
-                        cx.notify();
+                        self.set_vault_error("Incorrect PIN", cx);
                     }
                     Err(err) => {
                         self.vault_pin_input.clear();
-                        self.vault_error = Some(err.to_string());
-                        cx.notify();
+                        self.set_vault_error(err.to_string(), cx);
                     }
                 }
                 return;
             }
             VaultGateMode::ChangePinNew => {
                 if self.vault_pin_input.len() != 4 {
-                    self.vault_error = Some("Enter a new 4-digit PIN".to_owned());
-                    cx.notify();
+                    self.set_vault_error("Enter a new 4-digit PIN", cx);
                     return;
                 }
                 self.vault_change_new_pin = self.vault_pin_input.clone();
                 self.vault_pin_input.clear();
                 self.vault_error = None;
+                self.vault_error_at = None;
                 self.vault_gate_mode = VaultGateMode::ChangePinConfirm;
                 cx.notify();
                 return;
             }
             VaultGateMode::ChangePinConfirm => {
                 if self.vault_pin_input.len() != 4 {
-                    self.vault_error = Some("Re-enter your new 4-digit PIN".to_owned());
-                    cx.notify();
+                    self.set_vault_error("Re-enter your new 4-digit PIN", cx);
                     return;
                 }
                 if self.vault_pin_input != self.vault_change_new_pin {
                     self.vault_pin_input.clear();
                     self.vault_change_new_pin.clear();
                     self.vault_gate_mode = VaultGateMode::ChangePinNew;
-                    self.vault_error = Some("PINs didn't match - try again".to_owned());
-                    cx.notify();
+                    self.set_vault_error("PINs didn't match - try again", cx);
                     return;
                 }
                 let old_pin = self.vault_change_old_pin.clone();
@@ -2589,8 +2605,7 @@ impl AppStore {
                         self.vault_change_old_pin.clear();
                         self.vault_change_new_pin.clear();
                         self.vault_gate_mode = VaultGateMode::ChangePinCurrent;
-                        self.vault_error = Some(err.to_string());
-                        cx.notify();
+                        self.set_vault_error(err.to_string(), cx);
                     }
                 }
                 return;
@@ -2608,24 +2623,22 @@ impl AppStore {
         if !self.vault_initialized {
             if !self.vault_setup_confirming {
                 if self.vault_pin_input.len() != 4 {
-                    self.vault_error = Some("Enter a 4-digit PIN".to_owned());
-                    cx.notify();
+                    self.set_vault_error("Enter a 4-digit PIN", cx);
                     return;
                 }
                 self.vault_setup_confirming = true;
                 self.vault_error = None;
+                self.vault_error_at = None;
                 cx.notify();
                 return;
             }
             if self.vault_pin_confirm.len() != 4 {
-                self.vault_error = Some("Enter all 4 digits to confirm".to_owned());
-                cx.notify();
+                self.set_vault_error("Enter all 4 digits to confirm", cx);
                 return;
             }
             if self.vault_pin_input != self.vault_pin_confirm {
                 self.vault_pin_confirm.clear();
-                self.vault_error = Some("PINs didn't match - try again".to_owned());
-                cx.notify();
+                self.set_vault_error("PINs didn't match - try again", cx);
                 return;
             }
             let pin = self.vault_pin_input.clone();
@@ -2637,11 +2650,11 @@ impl AppStore {
                     self.vault_initialized = true;
                     self.vault_unlocked = true;
                     self.vault_error = None;
+                    self.vault_error_at = None;
                     self.enter_private_view(create_after_unlock, cx);
                 }
                 Err(err) => {
-                    self.vault_error = Some(err.to_string());
-                    cx.notify();
+                    self.set_vault_error(err.to_string(), cx);
                 }
             }
             return;
@@ -2649,19 +2662,18 @@ impl AppStore {
 
         let pin = self.vault_pin_input.clone();
         if pin.len() != 4 {
-            self.vault_error = Some("Enter your 4-digit PIN".to_owned());
-            cx.notify();
+            self.set_vault_error("Enter your 4-digit PIN", cx);
             return;
         }
         if let Ok(_count) = self.engine.unlock_vault(&pin) {
             self.vault_pin_input.clear();
             self.vault_error = None;
+            self.vault_error_at = None;
             self.vault_unlocked = true;
             self.enter_private_view(create_after_unlock, cx);
         } else {
             self.vault_pin_input.clear();
-            self.vault_error = Some("Incorrect PIN".to_owned());
-            cx.notify();
+            self.set_vault_error("Incorrect PIN", cx);
         }
     }
 

@@ -789,6 +789,11 @@ pub fn render_bulk_bar(
             theme.danger_bg,
             move |_, _, cx| store_del.update(cx, AppStore::request_bulk_delete),
         ))
+        .with_animation(
+            ("bulk-bar-enter", usize::from(compact)),
+            motion::entrance(185),
+            |el, t| el.relative().top(px(5.0 * (1.0 - t))).opacity(t),
+        )
         .into_any_element()
 }
 
@@ -923,6 +928,25 @@ pub fn icon_btn_dyn_tip(
     hover_bg: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    icon_btn_dyn_tip_spin(
+        id, icon_name, tooltip, btn_size, icon_size, fg, bg, hover_bg, false, on_click,
+    )
+}
+
+/// Renders a circular Material 3 Expressive Orbit icon button with dynamic tooltip and optional continuous spin.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_btn_dyn_tip_spin(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    tooltip: Option<SharedString>,
+    btn_size: f32,
+    icon_size: f32,
+    fg: Hsla,
+    bg: Option<Hsla>,
+    hover_bg: Hsla,
+    spinning: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     motion::ExpressiveIconButton {
         id: id.into(),
         icon_name,
@@ -933,6 +957,7 @@ pub fn icon_btn_dyn_tip(
         fg,
         bg,
         hover_bg,
+        spinning,
         on_click: Rc::new(on_click),
     }
     .into_any_element()
@@ -962,12 +987,13 @@ pub fn icon_btn_tip_side(
         fg,
         bg,
         hover_bg,
+        spinning: false,
         on_click: Rc::new(on_click),
     }
     .into_any_element()
 }
 
-/// Renders an Orbit pill button (`.btn` / `.btn.primary`).
+/// Renders an Orbit pill button (`.btn` / `.btn.primary`) with spring hover & alive icon motion.
 #[allow(clippy::too_many_arguments)]
 pub fn pill_btn(
     id: impl Into<ElementId>,
@@ -980,34 +1006,50 @@ pub fn pill_btn(
     hover_bg: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id)
-        .h(px(height))
-        .px(px(14.0))
-        .rounded_full()
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(13.0))
-        .font_weight(FontWeight::MEDIUM)
-        .font_family(FONT_DISPLAY)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .flex_none()
-        .cursor_pointer()
-        .when_some(border, |el, b| el.border_1().border_color(b))
-        .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.rounded(px(9.0)))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        .on_click(on_click)
-        .when_some(icon_name, |el, name| el.child(orbit_icon(name, 15.0, fg)))
-        .child(label.into())
-        .into_any_element()
+    pill_btn_spin(
+        id, label, icon_name, height, bg, fg, border, hover_bg, false, on_click,
+    )
+}
+
+/// Renders an Orbit pill button with optional continuous icon spin (e.g. while syncing).
+#[allow(clippy::too_many_arguments)]
+pub fn pill_btn_spin(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon_name: Option<&str>,
+    height: f32,
+    bg: Hsla,
+    fg: Hsla,
+    border: Option<Hsla>,
+    hover_bg: Hsla,
+    spinning: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    motion::ExpressivePillButton {
+        id: id.into(),
+        label: label.into(),
+        icon_name: icon_name.map(|s| SharedString::from(s.to_owned())),
+        icon_size: 15.0,
+        icon_fg: None,
+        height,
+        pad_x: 14.0,
+        gap: 6.0,
+        text_size: 13.0,
+        font_weight: FontWeight::MEDIUM,
+        idle_radius: height * 0.5,
+        hover_radius: (height * 0.36).max(11.0),
+        bg,
+        fg,
+        hover_fg: None,
+        border,
+        hover_border: None,
+        hover_bg,
+        tooltip: None,
+        enter_icon: false,
+        spinning,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
 }
 
 /// Returns a context-aware search bar placeholder reflecting archive, private vault, and tag scope.
@@ -1123,56 +1165,88 @@ fn collection_action(
     if state.multi_mode() {
         return None;
     }
+    let in_vault = state.in_vault;
     if state.tab == NoteTab::Archive {
+        let height = if compact { 46. } else { 36. };
         return (!state.has_filter() && !state.notes.is_empty()).then(|| {
-            pill_btn(
-                "empty-archive",
-                "Empty archive",
-                Some("trash"),
-                if compact { 46. } else { 36. },
-                theme.soft,
-                theme.danger,
-                None,
-                theme.select,
-                move |_, _, cx| target.update(cx, AppStore::confirm_empty_archive),
-            )
+            motion::ExpressivePillButton {
+                id: if in_vault {
+                    "empty-private-archive"
+                } else {
+                    "empty-archive"
+                }
+                .into(),
+                label: if in_vault {
+                    "Empty private archive"
+                } else {
+                    "Empty archive"
+                }
+                .into(),
+                icon_name: Some("trash".into()),
+                icon_size: 16.0,
+                icon_fg: None,
+                height,
+                pad_x: if compact { 18.0 } else { 14.0 },
+                gap: 7.0,
+                text_size: 13.5,
+                font_weight: FontWeight::SEMIBOLD,
+                idle_radius: if compact { 18.0 } else { 14.0 },
+                hover_radius: height * 0.5,
+                bg: theme.soft,
+                fg: theme.danger,
+                hover_fg: None,
+                border: None,
+                hover_border: None,
+                hover_bg: theme.select,
+                tooltip: None,
+                enter_icon: true,
+                spinning: false,
+                on_click: Rc::new(move |_, _, cx| {
+                    target.update(cx, AppStore::confirm_empty_archive);
+                }),
+            }
+            .into_any_element()
         });
     }
-    let hover = theme.accent_hover;
+    let height = if compact { 50. } else { 36. };
     Some(
-        div()
-            .id("new-note")
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .h(px(if compact { 50. } else { 36. }))
-            .px(px(if compact { 20. } else { 15. }))
-            .rounded(px(if compact { 18. } else { 14. }))
-            .bg(theme.accent)
-            .text_color(theme.on_accent)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(14.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover).rounded_full())
-            .active(|s| s.rounded(px(9.)))
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, _, cx| {
+        motion::ExpressivePillButton {
+            id: if in_vault {
+                "new-private-note"
+            } else {
+                "new-note"
+            }
+            .into(),
+            label: if in_vault {
+                "New private note"
+            } else {
+                "New note"
+            }
+            .into(),
+            icon_name: Some("plus".into()),
+            icon_size: 19.0,
+            icon_fg: None,
+            height,
+            pad_x: if compact { 20.0 } else { 15.0 },
+            gap: 8.0,
+            text_size: 14.0,
+            font_weight: FontWeight::SEMIBOLD,
+            idle_radius: if compact { 18.0 } else { 14.0 },
+            hover_radius: height * 0.5,
+            bg: theme.accent,
+            fg: theme.on_accent,
+            hover_fg: None,
+            border: None,
+            hover_border: None,
+            hover_bg: theme.accent_hover,
+            tooltip: None,
+            enter_icon: true,
+            spinning: false,
+            on_click: Rc::new(move |_, _, cx| {
                 target.update(cx, |s, cx| s.create_note(s.in_vault, cx));
-            })
-            .child(
-                div()
-                    .child(orbit_icon("plus", 19., theme.on_accent))
-                    .with_animation("new-note-plus", motion::entrance(250), |el, t| {
-                        el.relative().top(px(6. * (1. - t))).opacity(t)
-                    }),
-            )
-            .child("New note")
-            .into_any_element(),
+            }),
+        }
+        .into_any_element(),
     )
 }
 
@@ -1355,20 +1429,21 @@ fn empty_notes(
 }
 
 fn menu_chevron(id: &'static str, open: bool, color: Hsla) -> impl IntoElement {
-    svg()
-        .path("icons/down.svg")
-        .size(px(15.0))
-        .flex_none()
-        .text_color(color)
-        .with_spring(
-            id,
-            SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(open),
-            |icon, phase| {
-                icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
+    div().w(px(15.0)).h(px(15.0)).flex_none().with_spring(
+        id,
+        SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(open),
+        move |el, phase| {
+            el.child(motion::render_padded_svg(
+                "down",
+                15.0,
+                color,
+                Some(gpui::Transformation::rotate(gpui::radians(
                     std::f32::consts::PI * phase.0,
-                )))
-            },
-        )
+                ))),
+                None,
+            ))
+        },
+    )
 }
 
 pub fn orbit_switch(
@@ -1822,25 +1897,20 @@ pub fn render_editor_tag_chip(
                 .flex_none(),
         )
         .child(format!("#{tag}"))
-        .child(
-            div()
-                .id((id_prefix, 10_000 + idx))
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_rm))
-                .orbit_tooltip("Remove tag")
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    on_remove(cx);
-                })
-                .child(orbit_icon("close", 10.0, muted)),
-        )
+        .child(icon_btn_tip(
+            (id_prefix, 10_000 + idx),
+            "close",
+            "Remove tag",
+            18.0,
+            10.0,
+            muted,
+            None,
+            hover_rm,
+            move |_, _, cx| {
+                cx.stop_propagation();
+                on_remove(cx);
+            },
+        ))
         .into_any_element()
 }
 
@@ -2062,14 +2132,19 @@ fn render_markdown_preview_inner(
                                 .border_color(mix_hsla(muted, accent, p))
                                 .bg(mix_hsla(accent_clear, accent, p))
                                 .when(p > 0.02, |el| {
-                                    el.child(
-                                        div()
-                                            .opacity(p)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(orbit_icon("check", 11.0, on_accent)),
-                                    )
+                                    let sc = 0.80 + 0.20 * p;
+                                    let rot = -0.35 * (1.0 - p);
+                                    el.child(motion::render_padded_svg(
+                                        "check",
+                                        11.0,
+                                        on_accent,
+                                        Some(
+                                            gpui::Transformation::scale(gpui::size(sc, sc))
+                                                .with_rotation(gpui::radians(rot))
+                                                .with_alpha(p),
+                                        ),
+                                        None,
+                                    ))
                                 })
                         },
                     );
@@ -2242,42 +2317,35 @@ fn render_markdown_preview_inner(
                                         cx.stop_propagation();
                                     })
                                     .when(!is_private, |el| {
-                                        el.child(
-                                            div()
-                                                .id(("md-img-open", block_idx))
-                                                .h(px(30.0))
-                                                .pl(px(10.0))
-                                                .pr(px(12.0))
-                                                .rounded_full()
-                                                .bg(theme.accent)
-                                                .text_color(theme.on_accent)
-                                                .font_family(FONT_DISPLAY)
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .cursor_pointer()
-                                                .hover(move |s| s.bg(open_hover_bg))
-                                                .active(|s| s.rounded(px(10.0)))
-                                                .orbit_tooltip("Open in image viewer")
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    store_open.update(cx, |s, cx| {
-                                                        s.open_image_externally(&open_path, cx);
-                                                    });
-                                                })
-                                                .child(orbit_icon(
-                                                    "external-link",
-                                                    13.5,
-                                                    theme.on_accent,
-                                                ))
-                                                .child("Open"),
-                                        )
+                                        el.child(motion::ExpressivePillButton {
+                                            id: ("md-img-open", block_idx).into(),
+                                            label: "Open".into(),
+                                            icon_name: Some("external-link".into()),
+                                            icon_size: 13.5,
+                                            icon_fg: None,
+                                            height: 30.0,
+                                            pad_x: 11.0,
+                                            gap: 5.0,
+                                            text_size: 12.0,
+                                            font_weight: FontWeight::SEMIBOLD,
+                                            idle_radius: 15.0,
+                                            hover_radius: 11.0,
+                                            bg: theme.accent,
+                                            fg: theme.on_accent,
+                                            hover_fg: None,
+                                            border: None,
+                                            hover_border: None,
+                                            hover_bg: open_hover_bg,
+                                            tooltip: Some("Open in image viewer".into()),
+                                            enter_icon: false,
+                                            spinning: false,
+                                            on_click: Rc::new(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                store_open.update(cx, |s, cx| {
+                                                    s.open_image_externally(&open_path, cx);
+                                                });
+                                            }),
+                                        })
                                     })
                                     .child(icon_btn_tip(
                                         ("md-img-copy", block_idx),
@@ -2449,8 +2517,10 @@ fn render_markdown_preview_inner(
                 } else {
                     lang
                 };
-                let copy_bg = if is_copied { theme.select } else { theme.soft };
-                let copy_ink = if is_copied { theme.accent } else { theme.ink };
+                let copy_soft = theme.soft;
+                let copy_select = theme.select;
+                let copy_idle_ink = theme.ink;
+                let copy_active_ink = theme.accent;
                 let copy_hover_bg = theme.select;
                 let copy_hover_ink = theme.accent;
 
@@ -2530,9 +2600,6 @@ fn render_markdown_preview_inner(
                                         .id(("copy-code", block_idx))
                                         .h(px(26.0))
                                         .px(px(10.0))
-                                        .rounded(px(if is_copied { 9.0 } else { 13.0 }))
-                                        .bg(copy_bg)
-                                        .text_color(copy_ink)
                                         .flex()
                                         .flex_row()
                                         .items_center()
@@ -2558,12 +2625,37 @@ fn render_markdown_preview_inner(
                                                 );
                                             });
                                         })
-                                        .child(orbit_icon(
-                                            if is_copied { "check" } else { "copy" },
-                                            13.0,
-                                            copy_ink,
-                                        ))
-                                        .child(if is_copied { "Copied" } else { "Copy" }),
+                                        .with_spring(
+                                            ("copy-code-spring", block_idx),
+                                            SpringAnimation::new(SpringConfig::new(
+                                                760.0, 44.0, 1.0,
+                                            ))
+                                            .to(is_copied),
+                                            move |btn, phase| {
+                                                let p = phase.0.clamp(0.0, 1.0);
+                                                let fg =
+                                                    mix_hsla(copy_idle_ink, copy_active_ink, p);
+                                                btn.rounded(px(13.0 - 4.0 * p))
+                                                    .bg(mix_hsla(copy_soft, copy_select, p))
+                                                    .text_color(fg)
+                                                    .child(motion::AliveSwapIcon {
+                                                        id: ("copy-code-icon", block_idx).into(),
+                                                        icon_name: if is_copied {
+                                                            "check"
+                                                        } else {
+                                                            "copy"
+                                                        },
+                                                        size_px: 13.0,
+                                                        color: fg,
+                                                        spinning: false,
+                                                    })
+                                                    .child(if is_copied {
+                                                        "Copied"
+                                                    } else {
+                                                        "Copy"
+                                                    })
+                                            },
+                                        ),
                                 ),
                         )
                         .child(
@@ -3155,37 +3247,38 @@ impl RenderOnce for OrbitToastHost {
                     ToastAction::Undo(_) => ("Undo".to_owned(), "restore"),
                 };
                 let store_action = self.store.clone();
-                div()
-                    .id(("toast-action", toast_id))
-                    .h(px(34.0))
-                    .px(px(14.0))
-                    .rounded_full()
-                    .bg(theme.surface.opacity(0.16))
-                    .hover(move |s| s.bg(surface_hover))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.0))
-                    .flex_none()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.surface)
-                    .cursor_pointer()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, _, cx| {
+                motion::ExpressivePillButton {
+                    id: ("toast-action", toast_id).into(),
+                    label: label.into(),
+                    icon_name: Some(icon.into()),
+                    icon_size: 15.0,
+                    icon_fg: None,
+                    height: 34.0,
+                    pad_x: 14.0,
+                    gap: 5.0,
+                    text_size: 11.5,
+                    font_weight: FontWeight::SEMIBOLD,
+                    idle_radius: 17.0,
+                    hover_radius: 12.0,
+                    bg: theme.surface.opacity(0.16),
+                    fg: theme.surface,
+                    hover_fg: None,
+                    border: None,
+                    hover_border: None,
+                    hover_bg: surface_hover,
+                    tooltip: None,
+                    enter_icon: false,
+                    spinning: false,
+                    on_click: Rc::new(move |_, _, cx| {
                         store_action.update(cx, |s, cx| match &action {
                             ToastAction::OpenFolder { path, .. } => {
                                 s.open_exported_folder(path, cx);
                             }
                             ToastAction::Undo(_) => s.undo_last_action(cx),
                         });
-                    })
-                    .child(orbit_icon(icon, 15.0, theme.surface))
-                    .child(label)
+                    }),
+                }
+                .into_any_element()
             });
 
             return div()

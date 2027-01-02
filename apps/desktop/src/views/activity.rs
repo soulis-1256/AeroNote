@@ -2,11 +2,11 @@
 use aeronote_app::McpAuditEntry;
 use chrono::Local;
 use gpui::{
-    App, Div, Entity, FontWeight, Hsla, InteractiveElement, ParentElement,
+    AnimationExt, App, Div, Entity, FontWeight, Hsla, InteractiveElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 
-use super::{menu_chevron, orbit_icon, tooltip::OrbitTooltipExt as _};
+use super::{menu_chevron, motion, orbit_icon, tooltip::OrbitTooltipExt as _};
 use crate::store::{AppStore, MCP_ACTIVITY_LIMIT};
 use crate::theme::{OrbitTheme, mix_hsla};
 
@@ -360,7 +360,11 @@ pub(super) fn panel(store: &Entity<AppStore>, theme: &OrbitTheme, compact: bool,
         .gap(px(3.))
         .child(header(store, theme, compact, cx))
         .when(state.mcp_audit_expanded, |s| {
-            s.child(timeline(&state.mcp_audit, theme))
+            s.child(timeline(&state.mcp_audit, theme).with_animation(
+                "activity-timeline-enter",
+                motion::entrance(195),
+                |el, t| el.relative().top(px(-6.0 * (1.0 - t))).opacity(t),
+            ))
         })
 }
 

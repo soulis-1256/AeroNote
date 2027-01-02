@@ -14,7 +14,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -161,31 +167,55 @@ fun NotesHomeScreen(
             animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
             label = "fabRotate",
         )
+        val fabBg by animateColorAsState(
+            targetValue = if (inArchive) colors.surfaceContainerHigh else colors.primary,
+            animationSpec = tween(220),
+            label = "fabBg",
+        )
+        val fabFg by animateColorAsState(
+            targetValue = if (inArchive) colors.error else colors.onPrimary,
+            animationSpec = tween(220),
+            label = "fabFg",
+        )
         Surface(
             onClick = if (inArchive) onEmptyArchive else onCreateNote,
             interactionSource = interaction,
             modifier = placement.heightIn(min = 56.dp),
-            color = if (inArchive) colors.surfaceContainerHigh else colors.primary,
-            contentColor = if (inArchive) colors.error else colors.onPrimary,
+            color = fabBg,
+            contentColor = fabFg,
             shape = RoundedCornerShape(corner),
             shadowElevation = if (pressed) 2.dp else 5.dp,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = if (inArchive) Icons.Rounded.DeleteOutline else Icons.Rounded.Add,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .rotate(if (inArchive) 0f else rotation),
-                )
-                Text(
-                    text = if (inArchive) "Empty archive" else "New note",
-                    style = MaterialTheme.typography.titleSmall,
-                )
+            AnimatedContent(
+                targetState = inArchive to state.inVault,
+                transitionSpec = {
+                    (slideInVertically(tween(220)) { it / 3 } + fadeIn(tween(200)))
+                        .togetherWith(slideOutVertically(tween(130)) { -it / 3 } + fadeOut(tween(120)))
+                },
+                label = "fabActionContent",
+            ) { (archiveAction, privateScope) ->
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (archiveAction) Icons.Rounded.DeleteOutline else Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .rotate(if (archiveAction) 0f else rotation),
+                    )
+                    Text(
+                        text = when {
+                            archiveAction && privateScope -> "Empty private archive"
+                            archiveAction -> "Empty archive"
+                            privateScope -> "New private note"
+                            else -> "New note"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
             }
         }
     }
@@ -282,13 +312,30 @@ fun NotesHomeScreen(
                     onToggleMulti = onToggleMulti,
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                    val collectionSnapshot = Triple(
+                        Triple(state.inVault, state.tab, state.notes.isEmpty()),
+                        pinned,
+                        others,
+                    )
                     AnimatedContent(
-                        targetState = state.notes.isEmpty(),
+                        targetState = collectionSnapshot,
+                        contentKey = { it.first },
                         transitionSpec = {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                            val (fromVault, fromTab, _) = initialState.first
+                            val (toVault, toTab, _) = targetState.first
+                            if (fromVault == toVault && fromTab != toTab) {
+                                val dir = if (toTab == NoteTab.Archive) 1 else -1
+                                (slideInHorizontally(tween(200)) { dir * it / 8 } + fadeIn(tween(190)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(130)) { -dir * it / 12 } + fadeOut(tween(110)),
+                                    )
+                            } else {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                            }
                         },
-                        label = "notesListOrEmpty",
-                    ) { isEmpty ->
+                        label = "notesCollection",
+                    ) { (scope, snapPinned, snapOthers) ->
+                        val (snapInVault, snapTab, isEmpty) = scope
                         if (isEmpty) {
                             Column(
                                 modifier = Modifier.fillMaxSize(),
@@ -298,8 +345,8 @@ fun NotesHomeScreen(
                                     hasFilter = hasFilter,
                                     searchQuery = state.searchQuery,
                                     activeTag = state.tagFilter,
-                                    inArchive = state.tab == NoteTab.Archive,
-                                    inVault = state.inVault,
+                                    inArchive = snapTab == NoteTab.Archive,
+                                    inVault = snapInVault,
                                     onClearFilters = onClearFilters,
                                     newButton = { newButton(Modifier) },
                                     modifier = Modifier.weight(1f),
@@ -314,7 +361,7 @@ fun NotesHomeScreen(
                                     contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    if (pinned.isNotEmpty()) {
+                                    if (snapPinned.isNotEmpty()) {
                                         item(key = "hdr-pinned") {
                                             GroupSectionHeader(
                                                 icon = Icons.Outlined.PushPin,
@@ -323,7 +370,7 @@ fun NotesHomeScreen(
                                                 modifier = Modifier.animateItem(),
                                             )
                                         }
-                                        items(pinned, key = { it.id }) { note ->
+                                        items(snapPinned, key = { it.id }) { note ->
                                             OrbitNoteCard(
                                                 modifier = Modifier.animateItem(),
                                                 note = note,
@@ -339,17 +386,17 @@ fun NotesHomeScreen(
                                         }
                                     }
 
-                                    if (others.isNotEmpty()) {
-                                        if (pinned.isNotEmpty()) item(key = "hdr-others") {
+                                    if (snapOthers.isNotEmpty()) {
+                                        if (snapPinned.isNotEmpty()) item(key = "hdr-others") {
                                             GroupSectionHeader(
                                                 icon = Icons.Outlined.Schedule,
                                                 label = "Recent",
                                                 modifier = Modifier
                                                     .animateItem()
-                                                    .padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
+                                                    .padding(top = if (snapPinned.isNotEmpty()) 6.dp else 0.dp),
                                             )
                                         }
-                                        items(others, key = { it.id }) { note ->
+                                        items(snapOthers, key = { it.id }) { note ->
                                             OrbitNoteCard(
                                                 modifier = Modifier.animateItem(),
                                                 note = note,
@@ -475,15 +522,26 @@ private fun HomeTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                Icon(
-                    imageVector = if (vaultUnlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
-                    contentDescription = when {
-                        inVault -> "Lock private notes"
-                        vaultUnlocked -> "Open private notes"
-                        else -> "Unlock private notes"
+                AnimatedContent(
+                    targetState = vaultUnlocked,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 0.72f, animationSpec = tween(200)) + fadeIn(tween(180)))
+                            .togetherWith(
+                                scaleOut(targetScale = 0.72f, animationSpec = tween(120)) + fadeOut(tween(120)),
+                            )
                     },
-                    modifier = Modifier.size(20.dp),
-                )
+                    label = "vaultLockIcon",
+                ) { unlocked ->
+                    Icon(
+                        imageVector = if (unlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                        contentDescription = when {
+                            inVault -> "Lock private notes"
+                            unlocked -> "Open private notes"
+                            else -> "Unlock private notes"
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 AnimatedVisibility(
                     visible = vaultUnlocked,
                     enter = expandHorizontally(tween(240)) + fadeIn(tween(180, 60)),

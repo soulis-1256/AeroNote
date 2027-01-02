@@ -95,7 +95,8 @@ sealed interface ActiveDialog {
     data class EmptyArchive(val ids: List<String>, val private: Boolean, val retained: Int) : ActiveDialog {
         fun message(): String {
             val noun = if (ids.size == 1) "note" else "notes"
-            val question = "Move ${ids.size} archived $noun to Trash on all synced devices?"
+            val scope = if (private) "private archived" else "archived"
+            val question = "Move ${ids.size} $scope $noun to Trash on all synced devices?"
             return question + when (retained) {
                 0 -> ""
                 1 -> " One note has different versions and will stay here."

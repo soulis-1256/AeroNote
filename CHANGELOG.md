@@ -9,11 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Smooth list, shelf, and toast animations:** Desktop Compact note lists, Expanded shelf tiles, and Android pinned/recent section headers now animate smoothly when notes are pinned, unpinned, archived, trashed, restored via Undo, or reordered, and Expanded shelf pagination chevrons scroll smoothly instead of snapping.
+- **Expressive list, icon, and control animations:** Desktop Compact note lists, Expanded shelf tiles, and Android Pinned/Recent headers now animate smoothly when notes are pinned, unpinned, archived, trashed, restored via Undo, or reordered, and Expanded shelf chevrons scroll smoothly. Across Desktop (with matching Android FAB & vault icon transitions), icons and controls now respond with tactile micro-motion — turning gears, tilting pins, spinning active Sync icons, spin-morphing Light/Dark and Lock/Unlock icons, spring-animated pill buttons and Edit formatting toolbars, animated code-block Copy/checklist transitions, and smooth contextual entrances.
 - **Hyprland expanded-window pinning setting:** Added **Settings → Window & Tray → Pin expanded window across workspaces** on Hyprland (default off; Compact stays pinned across workspaces), updating both the live window and the managed Hyprland rule immediately.
 
 ### Changed
 - **Desktop hide-to-tray icon:** Replaced the window-bar `X` icon with a `-` (hide) icon across Desktop Compact and Expanded headers to reflect hiding to the system tray instead of quitting.
+- **Private Vault action labels:** Primary collection actions and empty-archive confirmations now read **New private note** and **Empty private archive** while inside Private Notes across Desktop and Android.
 
 ### Fixed
 - **Offline delete & archive sync respawn:** Fixed offline note deletion, archiving, and Trash Undo so each note preserves its original identity and sync ancestor instead of respawning as a duplicate live note after reconnecting; genuine concurrent edit-vs-delete conflicts now follow latest-change-wins (with any overwritten offline edit still backed up in local Trash).

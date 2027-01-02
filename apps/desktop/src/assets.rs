@@ -60,6 +60,21 @@ impl AssetSource for OrbitAssets {
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some(name) = path
+            .strip_prefix("icons-padded/")
+            .and_then(|rest| rest.strip_suffix(".svg"))
+            && let Some(bytes) = lucide_icon_bytes(name)
+            && let Ok(src) = std::str::from_utf8(bytes)
+        {
+            // Expand the 24×24 viewBox to a 60×60 canvas (-18..42) with transparent margin so
+            // rotated/scaled SVGs clipped inside their icon box can never bilinear-sample
+            // neighboring zero-padded sprites in GPUI's monochrome texture atlas.
+            let padded = src
+                .replacen(r#"width="24""#, r#"width="60""#, 1)
+                .replacen(r#"height="24""#, r#"height="60""#, 1)
+                .replacen(r#"viewBox="0 0 24 24""#, r#"viewBox="-18 -18 60 60""#, 1);
+            return Ok(Some(Cow::Owned(padded.into_bytes())));
+        }
         Ok(None)
     }
 

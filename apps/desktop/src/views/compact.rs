@@ -15,27 +15,26 @@ use crate::markdown::FormatAction;
 use crate::store::{
     ActiveDialog, AppStore, EditorViewMode, NavDestination, NoteTab, format_relative_time,
 };
-use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
+use crate::theme::{FONT_BRAND, FONT_DISPLAY, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
 use crate::views::motion::{
-    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, FlipAxis, FlipKey,
-    FlipLayout, NoteCard, SearchBarColors, SmoothScroll, Transition, TypingMotion, entrance,
-    install_editor_scrollbar, reveal,
+    EditorScrollBridge, EditorWheel, ExpressiveDropdownTrigger, ExpressiveFormatButton,
+    ExpressiveIconToggle, ExpressivePillButton, ExpressiveSearchBar, ExpressiveVaultButton,
+    FlipAxis, FlipKey, FlipLayout, FlipScope, NoteCard, SearchBarColors, SmoothScroll, Transition,
+    TypingMotion, entrance, install_editor_scrollbar, reveal,
 };
 use crate::views::panels::{
     render_active_dialog, render_mcp_panel, render_settings_panel, render_sync_panel,
 };
-use crate::views::tooltip::{
-    OrbitTooltipExt as _, TooltipSide, dismiss_window_tooltip, render_orbit_tooltip,
-};
+use crate::views::tooltip::{TooltipSide, dismiss_window_tooltip, render_orbit_tooltip};
 use crate::views::{
     ModalInputs, active_formats_for_editor, apply_format_action, bind_editor_context_menu,
     bind_input_context_menu, clear_preview_selection, collection_tabs, empty_notes,
     handle_dropped_paths, handle_editor_paste, has_preview_selection, icon_btn_tip,
-    install_editor_keystroke_interceptor, menu_chevron, orbit_icon, orbit_mark,
-    pick_and_attach_images, preview_selected_text, px_to_i16, render_bulk_bar,
-    render_editor_tag_chip, render_markdown_preview, render_mode_toggle,
-    render_selectable_preview_title, render_toast, sync_smooth_caret_theme, update_editor_theme,
+    install_editor_keystroke_interceptor, orbit_icon, orbit_mark, pick_and_attach_images,
+    preview_selected_text, px_to_i16, render_bulk_bar, render_editor_tag_chip,
+    render_markdown_preview, render_mode_toggle, render_selectable_preview_title, render_toast,
+    sync_smooth_caret_theme, update_editor_theme,
 };
 use crate::windows::{COMPACT_HEIGHT, COMPACT_WIDTH, WindowController};
 
@@ -776,49 +775,30 @@ impl CompactView {
                     "Unlock private notes"
                 });
                 let lock_icon = if vault_unlocked { "unlock" } else { "lock" };
-                el.child(
-                    div()
-                        .id("compact-nav-vault")
-                        .w(px(lock_w))
-                        .h(px(34.0))
-                        .rounded_full()
-                        .bg(lock_bg)
-                        .text_color(lock_ink)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0 * lock_t))
-                        .flex_none()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(lock_hover))
-                        .active(|s| s.rounded(px(10.0)))
-                        .when_some(tip, super::tooltip::OrbitTooltipExt::orbit_tooltip)
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_, _, cx| {
-                            store_vault.update(cx, AppStore::toggle_vault_lock);
-                        })
-                        .child(orbit_icon(lock_icon, 15.0, lock_ink))
-                        .when(lock_t > 0.05, |el| {
-                            el.child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(lock_ink)
-                                    .opacity(((lock_t - 0.25) / 0.75).clamp(0.0, 1.0))
-                                    .whitespace_nowrap()
-                                    .child(timer_text),
-                            )
-                        }),
-                )
+                el.child(ExpressiveVaultButton {
+                    id: "compact-nav-vault".into(),
+                    vertical: false,
+                    width: lock_w,
+                    height: 34.0,
+                    idle_radius: 17.0,
+                    hover_radius: 12.0,
+                    icon_name: lock_icon,
+                    icon_size: 15.0,
+                    lock_t,
+                    timer_text: timer_text.into(),
+                    timer_size: 11.5,
+                    idle_bg: Some(lock_bg),
+                    hover_bg: lock_hover,
+                    fg: lock_ink,
+                    tooltip: tip.map(SharedString::from),
+                    tooltip_side: TooltipSide::Bottom,
+                    on_click: Rc::new(move |_, _, cx| {
+                        store_vault.update(cx, AppStore::toggle_vault_lock);
+                    }),
+                })
             })
             .when(!in_nested_view, |el| {
-                el.child(super::icon_btn_dyn_tip(
+                el.child(super::icon_btn_dyn_tip_spin(
                     "compact-nav-sync",
                     "sync",
                     Some(sync_tooltip),
@@ -837,6 +817,7 @@ impl CompactView {
                         idle_btn_bg
                     }),
                     theme.soft,
+                    sync_busy,
                     move |_, _, cx| {
                         store_sync.update(cx, |s, cx| {
                             s.set_nav(NavDestination::Sync, cx);
@@ -983,17 +964,10 @@ impl CompactView {
             .map_or_else(|| "Tags".to_owned(), |t| format!("#{t}"));
         let menu_open = state.dialog == Some(ActiveDialog::TagFilterMenu);
         let selected = active_tag.is_some();
-        let (bg, fg) = if selected {
-            (theme.accent, theme.on_accent)
-        } else if menu_open {
-            (theme.select, theme.accent)
+        let (open_bg, open_ink, hover) = if selected {
+            (theme.accent, theme.on_accent, theme.accent_hover)
         } else {
-            (theme.soft, theme.muted)
-        };
-        let hover = if selected {
-            theme.accent_hover
-        } else {
-            theme.select
+            (theme.select, theme.accent, theme.select)
         };
         let filters_row = div()
             .w_full()
@@ -1002,31 +976,42 @@ impl CompactView {
             .gap(px(6.0))
             .child(collection_tabs(&self.store, tab, false, theme))
             .child(
-                self.modal_inputs.menus.filter.wrap(
-                    div()
-                        .id("compact-filter-tags")
-                        .debug_selector(|| "compact-tag-button".into())
-                        .h(px(36.0))
-                        .max_w(px(136.0))
-                        .px(px(12.0))
-                        .rounded(px(if selected || menu_open { 10.0 } else { 18.0 }))
-                        .bg(bg)
-                        .text_color(fg)
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .on_click(move |_, _, cx| {
+                self.modal_inputs
+                    .menus
+                    .filter
+                    .wrap(ExpressiveDropdownTrigger {
+                        id: "compact-filter-tags".into(),
+                        debug_selector: Some("compact-tag-button"),
+                        chevron_id: "tag-arrow",
+                        label: tag_label.into(),
+                        leading_icon: Some("tag"),
+                        height: 36.0,
+                        min_width: None,
+                        max_width: Some(136.0),
+                        pad_l: 12.0,
+                        pad_r: 12.0,
+                        gap: 5.0,
+                        text_size: 13.0,
+                        font_weight: FontWeight::SEMIBOLD,
+                        open: menu_open,
+                        active: selected,
+                        idle_bg: theme.soft,
+                        open_bg,
+                        hover_bg: hover,
+                        idle_fg: theme.muted,
+                        open_fg: open_ink,
+                        chevron_fg: if selected {
+                            theme.on_accent
+                        } else if menu_open {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        },
+                        on_click: Rc::new(move |_, _, cx| {
                             store_tags
                                 .update(cx, |s, cx| s.open_dialog(ActiveDialog::TagFilterMenu, cx));
-                        })
-                        .child(orbit_icon("tag", 15.0, fg))
-                        .child(div().min_w_0().truncate().child(tag_label))
-                        .child(menu_chevron("tag-arrow", menu_open, fg)),
-                ),
+                        }),
+                    }),
             )
             .child(div().flex_1())
             .child(ExpressiveIconToggle {
@@ -1038,6 +1023,7 @@ impl CompactView {
                 icon_size: 16.0,
                 active_radius: 11.0,
                 selected: multi_mode,
+                spinning: false,
                 idle_bg: None,
                 hover_bg: theme.hover,
                 active_bg: theme.select,
@@ -1071,13 +1057,8 @@ impl CompactView {
         active_keys.extend(others.iter().map(|n| FlipKey::Note(n.id)));
 
         let reduce_motion = cx.reduce_motion();
-        let scope_key = FlipLayout::scope_key(
-            state.in_vault,
-            tab as usize,
-            &state.search_query,
-            active_tag.as_deref(),
-        );
-        self.flip.prepare(scope_key, 0, &active_keys, reduce_motion);
+        let scope = FlipScope::new(state.in_vault, tab as usize, active_tag.as_deref());
+        self.flip.prepare(scope, 0, &active_keys, reduce_motion);
 
         let mut list_content = div()
             .debug_selector(|| "compact-feed".to_owned())
@@ -1594,35 +1575,34 @@ impl CompactView {
                 }),
             ));
         }
-        tags_row = tags_row.child(
-            self.modal_inputs.menus.tag.wrap(
-                div()
-                    .id("compact-add-tag")
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded_full()
-                    .bg(theme.panel)
-                    .border_1()
-                    .border_color(theme.line)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(select_bg).border_color(accent).text_color(accent))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        store_add_tag.update(cx, |s, cx| {
-                            s.open_dialog(ActiveDialog::AddTag, cx);
-                        });
-                    })
-                    .child(orbit_icon("plus", 12.0, theme.muted))
-                    .child("Tag"),
-            ),
-        );
+        tags_row = tags_row.child(self.modal_inputs.menus.tag.wrap(ExpressivePillButton {
+            id: "compact-add-tag".into(),
+            label: "Tag".into(),
+            icon_name: Some("plus".into()),
+            icon_size: 12.0,
+            icon_fg: None,
+            height: 28.0,
+            pad_x: 10.0,
+            gap: 5.0,
+            text_size: 12.0,
+            font_weight: FontWeight::MEDIUM,
+            idle_radius: 14.0,
+            hover_radius: 10.0,
+            bg: theme.panel,
+            fg: theme.muted,
+            hover_fg: Some(accent),
+            border: Some(theme.line),
+            hover_border: Some(accent),
+            hover_bg: select_bg,
+            tooltip: None,
+            enter_icon: false,
+            spinning: false,
+            on_click: Rc::new(move |_, _, cx| {
+                store_add_tag.update(cx, |s, cx| {
+                    s.open_dialog(ActiveDialog::AddTag, cx);
+                });
+            }),
+        }));
 
         let edit_title_header = (mode == EditorViewMode::Edit).then(|| {
             div()
@@ -1888,43 +1868,31 @@ impl CompactView {
             };
 
             let t_active = text_open || active_fmt.any_text_style();
-            let t_btn = div()
-                .id("c-fmt-text-toggle")
-                .w(px(34.0))
-                .h(px(34.0))
-                .rounded_full()
-                .when(t_active, |el| el.bg(select_hi))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .font_family(FONT_DISPLAY)
-                .text_size(px(14.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if t_active { accent_hi } else { ink })
-                .hover(move |s| s.bg(if t_active { select_hi } else { hover_bg }))
-                .active(|s| s.rounded(px(10.0)))
-                .orbit_tooltip_side(
-                    TooltipSide::Top,
-                    if text_open {
-                        "Back to list & block tools"
-                    } else {
-                        "Text formatting"
-                    },
-                )
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.fmt_text_open = !this.fmt_text_open;
-                    cx.notify();
-                }))
-                .child(if text_open {
-                    orbit_icon("close", 15.0, accent_hi)
+            let toggle_cb = cx.listener(|this, _, _, cx| {
+                this.fmt_text_open = !this.fmt_text_open;
+                cx.notify();
+            });
+            let t_btn = ExpressiveFormatButton {
+                id: "c-fmt-text-toggle".into(),
+                width: 34.0,
+                height: 34.0,
+                icon_name: text_open.then_some("close"),
+                icon_size: 15.0,
+                text_label: (!text_open).then_some("T"),
+                text_size: 14.5,
+                tooltip: if text_open {
+                    "Back to list & block tools"
                 } else {
-                    div().child("T").into_any_element()
-                });
+                    "Text formatting"
+                },
+                active: t_active,
+                idle_fg: ink,
+                active_fg: accent_hi,
+                hover_fg: ink,
+                hover_bg,
+                active_bg: select_hi,
+                on_click: Rc::new(toggle_cb),
+            };
 
             let mut tools_row = div()
                 .id(("c-fmt-page", usize::from(text_open)))
@@ -1937,62 +1905,49 @@ impl CompactView {
                 let is_on = active_fmt.is_active(action);
                 let ed = self.body_editor.clone();
                 let st = self.store.clone();
-                let fg = if is_on { accent_hi } else { ink };
-                tools_row = tools_row.child(
-                    div()
-                        .id(("c-fmt-btn", idx + if text_open { 100 } else { 0 }))
-                        .w(px(34.0))
-                        .h(px(34.0))
-                        .rounded_full()
-                        .when(is_on, |el| el.bg(select_hi))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .font_family(FONT_DISPLAY)
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .hover(move |s| s.bg(if is_on { select_hi } else { hover_bg }))
-                        .active(|s| s.rounded(px(9.0)))
-                        .orbit_tooltip_side(TooltipSide::Top, tip)
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_, window, cx| {
-                            apply_format_action(action, &ed, &st, window, cx);
-                        })
-                        .when_some(icon_name, |el, ic| el.child(orbit_icon(ic, 16.0, fg)))
-                        .when_some(text_label, ParentElement::child),
-                );
+                tools_row = tools_row.child(ExpressiveFormatButton {
+                    id: ("c-fmt-btn", idx + if text_open { 100 } else { 0 }).into(),
+                    width: 34.0,
+                    height: 34.0,
+                    icon_name,
+                    icon_size: 16.0,
+                    text_label,
+                    text_size: 12.5,
+                    tooltip: tip,
+                    active: is_on,
+                    idle_fg: ink,
+                    active_fg: accent_hi,
+                    hover_fg: ink,
+                    hover_bg,
+                    active_bg: select_hi,
+                    on_click: Rc::new(move |_, window, cx| {
+                        apply_format_action(action, &ed, &st, window, cx);
+                    }),
+                });
             }
 
             if !text_open {
                 let ed_img = self.body_editor.clone();
                 let st_img = self.store.clone();
-                tools_row = tools_row.child(
-                    div()
-                        .id("c-fmt-btn-image")
-                        .w(px(34.0))
-                        .h(px(34.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.rounded(px(9.0)))
-                        .orbit_tooltip_side(TooltipSide::Top, "Attach image")
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_, window, cx| {
-                            pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
-                        })
-                        .child(orbit_icon("image", 16.0, ink)),
-                );
+                tools_row = tools_row.child(ExpressiveFormatButton {
+                    id: "c-fmt-btn-image".into(),
+                    width: 34.0,
+                    height: 34.0,
+                    icon_name: Some("image"),
+                    icon_size: 16.0,
+                    text_label: None,
+                    text_size: 12.5,
+                    tooltip: "Attach image",
+                    active: false,
+                    idle_fg: ink,
+                    active_fg: accent_hi,
+                    hover_fg: ink,
+                    hover_bg,
+                    active_bg: select_hi,
+                    on_click: Rc::new(move |_, window, cx| {
+                        pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
+                    }),
+                });
             }
 
             let pill = div()

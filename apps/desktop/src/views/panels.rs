@@ -15,11 +15,14 @@ use crate::store::{
     format_relative_time, format_trash_remaining,
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
-use crate::views::motion::{SmoothScroll, Transition, entrance};
+use crate::views::motion::{
+    AliveSwapIcon, ExpressiveDropdownTrigger, ExpressiveMenuItem, ExpressivePillButton,
+    ExpressivePinKey, ExpressivePinSubmit, SmoothScroll, Transition, entrance, error_shake_x,
+};
 use crate::views::tooltip::OrbitTooltipExt as _;
 use crate::views::{
-    ModalInputs, icon_btn, icon_btn_tip, menu_chevron, orbit_icon, orbit_switch,
-    orbit_switch_disabled, orbit_text_field, pill_btn, render_qr_matrix, select_all_preview_text,
+    ModalInputs, icon_btn, icon_btn_tip, orbit_icon, orbit_switch, orbit_switch_disabled,
+    orbit_text_field, pill_btn, pill_btn_spin, render_qr_matrix, select_all_preview_text,
 };
 
 /// Four-digit PIN dialpad reused for Unlock, Setup, and 3-step Change PIN.
@@ -28,6 +31,7 @@ fn render_vault_gate_body(
     store: &Entity<AppStore>,
     theme: &OrbitTheme,
     compact: bool,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let soft = theme.soft;
@@ -42,7 +46,12 @@ fn render_vault_gate_body(
     }
     .min(4);
     let error = state.vault_error.clone();
+    let error_at = state.vault_error_at;
+    let last_key = state.vault_last_key;
+    let has_error = error.is_some();
     let can_submit = entered_len == 4;
+    let reduce_motion = cx.reduce_motion();
+    let shake_x = error_shake_x(error_at, window, reduce_motion);
 
     let (heading, subtitle, submit_icon, submit_label) = match mode {
         VaultGateMode::ChangePinCurrent => (
@@ -80,7 +89,15 @@ fn render_vault_gate_body(
         ),
     };
 
+    let dot_sz = if compact { 36.0 } else { 42.0 };
+    let dot_accent = theme.accent;
+    let dot_on_accent = theme.on_accent;
+    let dot_soft = theme.soft;
+    let dot_danger = theme.danger;
+    let dot_danger_bg = theme.danger_bg;
     let mut dots_row = div()
+        .relative()
+        .left(px(shake_x))
         .flex()
         .flex_row()
         .items_center()
@@ -91,22 +108,43 @@ fn render_vault_gate_body(
         let is_active = i == entered_len;
         dots_row = dots_row.child(
             div()
-                .w(px(if compact { 36.0 } else { 42.0 }))
-                .h(px(if compact { 36.0 } else { 42.0 }))
-                .rounded_full()
-                .bg(if filled { theme.accent } else { theme.soft })
-                .when(is_active, |el| el.border_2().border_color(theme.accent))
+                .w(px(dot_sz))
+                .h(px(dot_sz))
+                .border_2()
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(filled, |el| {
-                    let color = theme.on_accent;
-                    el.child(div().rounded_full().bg(color).with_animation(
-                        ("pin-dot", i),
-                        entrance(160),
-                        |dot, t| dot.size(px(8. + t * 4.)),
-                    ))
-                }),
+                .with_spring(
+                    ("pin-slot", i),
+                    SpringAnimation::new(SpringConfig::new(820.0, 40.0, 1.0)).to(filled),
+                    move |slot, phase| {
+                        let p = phase.0.clamp(0.0, 1.0);
+                        // Material 3 Expressive mid-flight squircle bounce while settling as a circle.
+                        let bounce = 4.0 * p * (1.0 - p);
+                        let radius = (dot_sz * 0.5) - 6.0 * bounce;
+                        let base_bg = if has_error { dot_danger_bg } else { dot_soft };
+                        let border_c = if has_error {
+                            dot_danger
+                        } else if is_active {
+                            dot_accent
+                        } else {
+                            dot_accent.opacity(p)
+                        };
+                        slot.rounded(px(radius))
+                            .bg(mix_hsla(base_bg, dot_accent, p))
+                            .border_color(border_c)
+                            .when(p > 0.04, |el| {
+                                let inner_sz = 12.0 * p + 2.5 * bounce;
+                                el.child(
+                                    div()
+                                        .size(px(inner_sz))
+                                        .rounded_full()
+                                        .bg(dot_on_accent)
+                                        .opacity(p),
+                                )
+                            })
+                    },
+                ),
         );
     }
 
@@ -114,38 +152,29 @@ fn render_vault_gate_body(
     let key_w = if compact { 72.0 } else { 86.0 };
     let key_h = if compact { 46.0 } else { 57.0 };
     let key_gap = if compact { 5.0 } else { 8.0 };
+    let tapped_for = |ch: char| last_key.and_then(|(k, ts)| (k == ch).then_some(ts));
 
     let mut keypad = div().flex().flex_col().gap(px(key_gap));
     for row_digits in [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9']] {
         let mut r_div = div().flex().flex_row().gap(px(key_gap)).justify_center();
         for ch in row_digits {
             let store_k = store.clone();
-            r_div = r_div.child(
-                div()
-                    .id(("vault-key", ch as usize))
-                    .w(px(key_w))
-                    .h(px(key_h))
-                    .rounded_full()
-                    .bg(theme.panel)
-                    .active(move |s| s.rounded(px(15.0)).bg(pressed))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .font_family(FONT_DISPLAY)
-                    .text_size(px(23.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.ink)
-                    .hover(move |s| s.bg(soft))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, _, cx| {
-                        store_k.update(cx, |s, cx| s.vault_push_digit(ch, cx));
-                    })
-                    .child(ch.to_string()),
-            );
+            r_div = r_div.child(ExpressivePinKey {
+                id: ("vault-key", ch as usize).into(),
+                width: key_w,
+                height: key_h,
+                label: Some(ch.to_string().into()),
+                icon_name: None,
+                idle_bg: theme.panel,
+                hover_bg: soft,
+                press_bg: pressed,
+                idle_fg: theme.ink,
+                press_fg: theme.accent,
+                tapped_at: tapped_for(ch),
+                on_click: Rc::new(move |_, _, cx| {
+                    store_k.update(cx, |s, cx| s.vault_push_digit(ch, cx));
+                }),
+            });
         }
         keypad = keypad.child(r_div);
     }
@@ -159,87 +188,69 @@ fn render_vault_gate_body(
             .flex_row()
             .gap(px(key_gap))
             .justify_center()
-            .child(
-                div()
-                    .id("vault-key-0")
-                    .w(px(2.0 * key_w + key_gap))
-                    .h(px(key_h))
-                    .rounded_full()
-                    .bg(theme.panel)
-                    .active(move |s| s.rounded(px(15.0)).bg(pressed))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .font_family(FONT_DISPLAY)
-                    .text_size(px(23.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.ink)
-                    .hover(move |s| s.bg(soft))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, _, cx| {
-                        store_zero.update(cx, |s, cx| s.vault_push_digit('0', cx));
-                    })
-                    .child("0"),
-            )
-            .child(
-                div()
-                    .id("vault-key-backspace")
-                    .w(px(key_w))
-                    .h(px(key_h))
-                    .rounded_full()
-                    .bg(theme.panel)
-                    .active(move |s| s.rounded(px(15.0)).bg(pressed))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(soft))
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, _, cx| {
-                        store_erase.update(cx, AppStore::vault_backspace);
-                    })
-                    .child(orbit_icon("backspace", 20.0, theme.accent)),
-            ),
+            .child(ExpressivePinKey {
+                id: "vault-key-0".into(),
+                width: 2.0 * key_w + key_gap,
+                height: key_h,
+                label: Some("0".into()),
+                icon_name: None,
+                idle_bg: theme.panel,
+                hover_bg: soft,
+                press_bg: pressed,
+                idle_fg: theme.ink,
+                press_fg: theme.accent,
+                tapped_at: tapped_for('0'),
+                on_click: Rc::new(move |_, _, cx| {
+                    store_zero.update(cx, |s, cx| s.vault_push_digit('0', cx));
+                }),
+            })
+            .child(ExpressivePinKey {
+                id: "vault-key-backspace".into(),
+                width: key_w,
+                height: key_h,
+                label: None,
+                icon_name: Some("backspace"),
+                idle_bg: theme.panel,
+                hover_bg: soft,
+                press_bg: pressed,
+                idle_fg: theme.accent,
+                press_fg: theme.accent,
+                tapped_at: tapped_for('\x08'),
+                on_click: Rc::new(move |_, _, cx| {
+                    store_erase.update(cx, AppStore::vault_backspace);
+                }),
+            }),
     );
 
     let store_submit = store.clone();
-    let accent_hover = theme.accent_hover;
-    let submit_btn = div()
-        .id("vault-submit-btn")
-        .w(px(3.0 * key_w + 2.0 * key_gap))
-        .h(px(40.0))
-        .rounded_full()
-        .bg(theme.accent)
-        .text_color(theme.on_accent)
-        .text_size(px(13.5))
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .when(can_submit, |el| {
-            el.cursor_pointer()
-                .hover(move |s| s.bg(accent_hover))
-                .on_click(move |_, _, cx| {
-                    store_submit.update(cx, AppStore::vault_submit_pin);
-                })
-        })
-        .when(!can_submit, |el| el.opacity(0.42))
-        .child(orbit_icon(submit_icon, 16.0, theme.on_accent))
-        .child(submit_label);
+    let submit_btn = ExpressivePinSubmit {
+        width: 3.0 * key_w + 2.0 * key_gap,
+        label: submit_label,
+        icon_name: submit_icon,
+        ready: can_submit,
+        idle_bg: theme.soft,
+        ready_bg: theme.accent,
+        hover_bg: theme.accent_hover,
+        idle_fg: theme.muted,
+        ready_fg: theme.on_accent,
+        on_click: Rc::new(move |_, _, cx| {
+            store_submit.update(cx, AppStore::vault_submit_pin);
+        }),
+    };
 
-    let badge_icon = if mode == VaultGateMode::UnlockOrSetup && initialized {
+    // Latch the hero padlock open as soon as all 4 digits are entered when unlocking.
+    let badge_icon = if mode == VaultGateMode::UnlockOrSetup && initialized && can_submit {
         "unlock"
     } else {
         "lock"
+    };
+    let badge_select = theme.select;
+    let badge_ready_bg = mix_hsla(theme.select, theme.accent, 0.16);
+    let badge_danger_bg = theme.danger_bg;
+    let badge_fg = if has_error {
+        theme.danger
+    } else {
+        theme.accent
     };
 
     div()
@@ -251,14 +262,35 @@ fn render_vault_gate_body(
         .when(!compact, |el| {
             el.child(
                 div()
+                    .relative()
+                    .left(px(shake_x * 0.45))
                     .w(px(76.0))
                     .h(px(76.0))
-                    .rounded_full()
-                    .bg(theme.select)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(orbit_icon(badge_icon, 36.0, theme.accent)),
+                    .with_spring(
+                        "vault-hero-badge",
+                        SpringAnimation::new(SpringConfig::new(720.0, 44.0, 1.0)).to(can_submit),
+                        move |badge, phase| {
+                            let p = phase.0.clamp(0.0, 1.0);
+                            let bg = if has_error {
+                                badge_danger_bg
+                            } else {
+                                mix_hsla(badge_select, badge_ready_bg, p)
+                            };
+                            badge
+                                .rounded(px(38.0 - 14.0 * p))
+                                .bg(bg)
+                                .child(AliveSwapIcon {
+                                    id: "vault-hero-icon".into(),
+                                    icon_name: badge_icon,
+                                    size_px: 36.0,
+                                    color: badge_fg,
+                                    spinning: false,
+                                })
+                        },
+                    ),
             )
             .child(
                 div()
@@ -287,7 +319,10 @@ fn render_vault_gate_body(
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.danger)
-                    .child(msg),
+                    .child(msg)
+                    .with_animation("vault-err-enter", entrance(180), |e, t| {
+                        e.relative().top(px(4.0 * (1.0 - t))).opacity(t)
+                    }),
             )
         })
         .child(keypad)
@@ -552,7 +587,7 @@ pub fn render_sync_panel(
                         },
                     ))
                     .when(!paired_peers.is_empty(), |el| {
-                        el.child(pill_btn(
+                        el.child(pill_btn_spin(
                             "sync-all-btn",
                             "Sync all",
                             Some("sync"),
@@ -560,7 +595,8 @@ pub fn render_sync_panel(
                             theme.leaf,
                             theme.forest,
                             None,
-                            theme.leaf,
+                            mix_hsla(theme.leaf, theme.forest, 0.12),
+                            is_busy,
                             move |_, _, cx| {
                                 store_sync_all.update(cx, AppStore::sync_all_paired_peers);
                             },
@@ -628,7 +664,7 @@ pub fn render_sync_panel(
                         div()
                             .id(SharedString::from(format!("expanded-sync-tip-{suffix}")))
                             .orbit_tooltip(sync_tip)
-                            .child(pill_btn(
+                            .child(pill_btn_spin(
                                 SharedString::from(format!("expanded-sync-peer-{suffix}")),
                                 "Sync",
                                 Some("sync"),
@@ -649,6 +685,12 @@ pub fn render_sync_panel(
                                 } else {
                                     theme.hover
                                 },
+                                matches!(
+                                    &sync_state,
+                                    SyncState::Syncing {
+                                        peer_name: Some(name)
+                                    } if name == &peer.name
+                                ),
                                 move |_, _, cx| {
                                     let pid = pid_sync.clone();
                                     store_sync.update(cx, |s, cx| s.sync_with_peer(pid, cx));
@@ -2722,7 +2764,7 @@ pub fn render_active_dialog(
                 dlg_title,
                 theme,
                 store_close,
-                render_vault_gate_body(store, theme, compact, cx),
+                render_vault_gate_body(store, theme, compact, window, cx),
             )
         }
         ActiveDialog::ShowPairing => {
@@ -3542,12 +3584,21 @@ pub fn render_active_dialog(
                     .into_any_element(),
             )
         }
-        ActiveDialog::ConfirmEmptyArchive { ids, retained, .. } => {
+        ActiveDialog::ConfirmEmptyArchive {
+            ids,
+            retained,
+            private,
+        } => {
             let target = store.clone();
             let count = ids.len();
             let noun = if count == 1 { "note" } else { "notes" };
+            let scope = if private {
+                "private archived"
+            } else {
+                "archived"
+            };
             let mut message =
-                format!("Move {count} archived {noun} to Trash on all synced devices?");
+                format!("Move {count} {scope} {noun} to Trash on all synced devices?");
             if retained == 1 {
                 message.push_str(" One note has different versions and will stay here.");
             } else if retained > 1 {
@@ -3574,7 +3625,11 @@ pub fn render_active_dialog(
                 .child(message)
                 .child(confirm);
             dialog_shell(
-                "Empty archive?",
+                if private {
+                    "Empty private archive?"
+                } else {
+                    "Empty archive?"
+                },
                 theme,
                 store_close,
                 body.into_any_element(),
@@ -3742,7 +3797,7 @@ fn menu_stack(groups: Vec<Vec<AnyElement>>, width: f32, theme: &OrbitTheme) -> D
     stack
 }
 
-/// Menu row with pill hover highlight, press corner tightening (`16px -> 9px`), and optional shortcut badge.
+/// Menu row with spring pill hover highlight, alive icon micro-motion, and optional shortcut badge.
 #[allow(clippy::too_many_arguments)]
 fn menu_item(
     id: impl Into<gpui::ElementId>,
@@ -3755,46 +3810,19 @@ fn menu_item(
     theme: &OrbitTheme,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id)
-        .w_full()
-        .h(px(38.0))
-        .flex_none()
-        .px(px(11.0))
-        .rounded(px(16.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .font_family(FONT_DISPLAY)
-        .text_size(px(13.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(|s| s.rounded(px(9.0)))
-                .on_click(on_click)
-        })
-        .when(!enabled, |el| el.opacity(0.38).cursor_default())
-        .child(orbit_icon(icon_name, 16.0, fg))
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
-        .when_some(shortcut, |el, keys| {
-            el.child(
-                div()
-                    .flex_none()
-                    .px(px(6.5))
-                    .py(px(2.0))
-                    .rounded(px(7.0))
-                    .bg(theme.soft)
-                    .font_family(FONT_MONO)
-                    .text_size(px(10.5))
-                    .line_height(px(13.0))
-                    .text_color(theme.muted)
-                    .child(keys),
-            )
-        })
-        .into_any_element()
+    ExpressiveMenuItem {
+        id: id.into(),
+        label: label.into(),
+        icon_name: SharedString::from(icon_name.to_owned()),
+        shortcut,
+        fg,
+        hover_bg,
+        shortcut_bg: theme.soft,
+        shortcut_fg: theme.muted,
+        enabled,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
 }
 
 fn dropdown_backdrop(
@@ -3868,30 +3896,34 @@ fn tonal_action_btn(
     theme: &OrbitTheme,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover_bg = theme.accent.opacity(0.22);
-    div()
-        .id(id)
-        .h(px(34.0))
-        .px(px(16.0))
-        .rounded_full()
-        .bg(theme.select)
-        .text_color(theme.accent)
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.rounded(px(10.0)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .child(label.to_owned())
-        .into_any_element()
+    ExpressivePillButton {
+        id: id.into(),
+        label: label.to_owned().into(),
+        icon_name: None,
+        icon_size: 15.0,
+        icon_fg: None,
+        height: 34.0,
+        pad_x: 16.0,
+        gap: 0.0,
+        text_size: 12.5,
+        font_weight: FontWeight::SEMIBOLD,
+        idle_radius: 17.0,
+        hover_radius: 12.0,
+        bg: theme.select,
+        fg: theme.accent,
+        hover_fg: None,
+        border: None,
+        hover_border: None,
+        hover_bg: theme.accent.opacity(0.22),
+        tooltip: None,
+        enter_icon: false,
+        spinning: false,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
 }
 
-/// Tonal value picker button with an animated chevron.
+/// Tonal value picker button with spring hover/open morph and an animated chevron.
 fn dropdown_picker_btn(
     id: &'static str,
     open: bool,
@@ -3899,33 +3931,31 @@ fn dropdown_picker_btn(
     theme: &OrbitTheme,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover_bg = theme.select;
-    let base_bg = if open { theme.select } else { theme.soft };
-    let text_fg = if open { theme.accent } else { theme.ink };
-    div()
-        .id(id)
-        .h(px(34.0))
-        .min_w(px(92.0))
-        .pl(px(14.0))
-        .pr(px(10.0))
-        .rounded(if open { px(12.0) } else { px(17.0) })
-        .bg(base_bg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(text_fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.rounded(px(10.0)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
-        .child(label.to_owned())
-        .child(menu_chevron(id, open, theme.accent))
-        .into_any_element()
+    ExpressiveDropdownTrigger {
+        id: id.into(),
+        debug_selector: None,
+        chevron_id: id,
+        label: label.to_owned().into(),
+        leading_icon: None,
+        height: 34.0,
+        min_width: Some(92.0),
+        max_width: None,
+        pad_l: 14.0,
+        pad_r: 10.0,
+        gap: 8.0,
+        text_size: 12.5,
+        font_weight: FontWeight::MEDIUM,
+        open,
+        active: false,
+        idle_bg: theme.soft,
+        open_bg: theme.select,
+        hover_bg: theme.select,
+        idle_fg: theme.ink,
+        open_fg: theme.accent,
+        chevron_fg: theme.accent,
+        on_click: Rc::new(on_click),
+    }
+    .into_any_element()
 }
 
 struct ConnectedSegment {
@@ -4226,12 +4256,13 @@ fn settings_segment(theme: &OrbitTheme) -> Div {
 }
 
 fn setting_row(
-    icon_name: Option<&str>,
+    icon_name: Option<&'static str>,
     label: &str,
     description: &str,
     trailing: AnyElement,
     theme: &OrbitTheme,
 ) -> Div {
+    let icon_key = SharedString::from(format!("setting-row-icon-{label}"));
     div()
         .w_full()
         .px(px(14.0))
@@ -4250,12 +4281,13 @@ fn setting_row(
                 .items_center()
                 .gap(px(12.0))
                 .when_some(icon_name, |el, ic| {
-                    el.child(
-                        div()
-                            .pt(px(2.0))
-                            .flex_none()
-                            .child(orbit_icon(ic, 18.0, theme.muted)),
-                    )
+                    el.child(div().pt(px(2.0)).flex_none().child(AliveSwapIcon {
+                        id: icon_key.into(),
+                        icon_name: ic,
+                        size_px: 18.0,
+                        color: theme.muted,
+                        spinning: false,
+                    }))
                 })
                 .child(
                     div()
@@ -4283,7 +4315,7 @@ fn setting_row(
 }
 
 fn setting_row_responsive(
-    icon_name: Option<&str>,
+    icon_name: Option<&'static str>,
     label: &str,
     description: &str,
     trailing: AnyElement,

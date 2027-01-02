@@ -15,11 +15,12 @@ use crate::store::{
     ActiveDialog, AppStore, EditorViewMode, NavDestination, NoteTab, SHELF_VISIBLE_TILES,
     format_relative_time,
 };
-use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
+use crate::theme::{FONT_BRAND, FONT_DISPLAY, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
 use crate::views::motion::{
-    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, FlipAxis, FlipKey,
-    FlipLayout, HorizontalPager, NoteCard, OrbitHorizontalScrollbar, SearchBarColors,
+    EditorScrollBridge, EditorWheel, ExpressiveFormatButton, ExpressiveIconToggle,
+    ExpressivePillButton, ExpressiveSearchBar, ExpressiveVaultButton, FlipAxis, FlipKey,
+    FlipLayout, FlipScope, HorizontalPager, NoteCard, OrbitHorizontalScrollbar, SearchBarColors,
     SmoothHorizontalScroll, SmoothScroll, Transition, TypingMotion, install_editor_scrollbar,
     reveal,
 };
@@ -668,6 +669,8 @@ impl ExpandedView {
             };
             let badge_ring = if active { theme.accent } else { rail_bg };
 
+            let spinning = dest == NavDestination::Sync
+                && matches!(sync_state, aeronote_domain::SyncState::Syncing { .. });
             nav_col = nav_col.child(ExpressiveIconToggle {
                 id: ("rail-nav", idx).into(),
                 icon_name,
@@ -677,6 +680,7 @@ impl ExpandedView {
                 icon_size: 20.0,
                 active_radius: 14.0,
                 selected: active,
+                spinning,
                 idle_bg: None,
                 hover_bg: rail_hover,
                 active_bg: theme.accent,
@@ -695,7 +699,6 @@ impl ExpandedView {
         let store_vault = self.store.clone();
         let lock_h = 45.0 + 21.0 * lock_t;
         let lock_w = 45.0 + 5.0 * lock_t;
-        let lock_radius = px(22.5 - 8.5 * lock_t);
         let lock_bg = vault_unlocked.then_some(theme.vault_accent);
         let lock_ink = if vault_unlocked {
             theme.vault_on_accent
@@ -716,42 +719,27 @@ impl ExpandedView {
             "Unlock private notes"
         };
         let lock_icon = if vault_unlocked { "unlock" } else { "lock" };
-        let vault_btn = div()
-            .id("rail-vault-toggle")
-            .w(px(lock_w))
-            .h(px(lock_h))
-            .rounded(lock_radius)
-            .overflow_hidden()
-            .when_some(lock_bg, Styled::bg)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(3.0 * lock_t))
-            .cursor_pointer()
-            .hover(move |s| s.bg(lock_hover).rounded(px(15.0)))
-            .active(|s| s.rounded(px(11.0)))
-            .when(no_dialog, |el| {
-                el.orbit_tooltip_side(TooltipSide::Right, lock_tip)
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| {
+        let vault_btn = ExpressiveVaultButton {
+            id: "rail-vault-toggle".into(),
+            vertical: true,
+            width: lock_w,
+            height: lock_h,
+            idle_radius: 22.5 - 8.5 * lock_t,
+            hover_radius: 15.0,
+            icon_name: lock_icon,
+            icon_size: 19.0,
+            lock_t,
+            timer_text: timer_text.into(),
+            timer_size: 10.5,
+            idle_bg: lock_bg,
+            hover_bg: lock_hover,
+            fg: lock_ink,
+            tooltip: no_dialog.then_some(SharedString::from(lock_tip)),
+            tooltip_side: TooltipSide::Right,
+            on_click: Rc::new(move |_, _, cx| {
                 store_vault.update(cx, AppStore::toggle_vault_lock);
-            })
-            .child(orbit_icon(lock_icon, 19.0, lock_ink))
-            .when(lock_t > 0.05, |el| {
-                el.child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.5))
-                        .line_height(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(lock_ink)
-                        .opacity(((lock_t - 0.25) / 0.75).clamp(0.0, 1.0))
-                        .whitespace_nowrap()
-                        .child(timer_text),
-                )
-            });
+            }),
+        };
 
         let store_theme = self.store.clone();
         let theme_rail_btn: AnyElement = if matugen {
@@ -1078,6 +1066,60 @@ impl ExpandedView {
             .when(show_centered_search, |row| row.child(search_slot))
             .when(!state.empty_collection(), |row| row.child(shelf_tools))
             .when(has_overflow, |row| {
+                let prev_btn: AnyElement = if can_prev {
+                    icon_btn_tip(
+                        "expanded-shelf-prev",
+                        "previous",
+                        "Previous notes",
+                        28.0,
+                        16.0,
+                        theme.ink,
+                        None,
+                        theme.hover,
+                        move |_, window, cx| {
+                            pager_prev.page_by(&scroll_prev, px(page_step), cx);
+                            window.refresh();
+                        },
+                    )
+                } else {
+                    div()
+                        .id("expanded-shelf-prev")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(orbit_icon("previous", 16.0, theme.frame))
+                        .into_any_element()
+                };
+                let next_btn: AnyElement = if can_next {
+                    icon_btn_tip(
+                        "expanded-shelf-next",
+                        "right",
+                        "More notes",
+                        28.0,
+                        16.0,
+                        theme.ink,
+                        None,
+                        theme.hover,
+                        move |_, window, cx| {
+                            pager_next.page_by(&scroll_next, px(-page_step), cx);
+                            window.refresh();
+                        },
+                    )
+                } else {
+                    div()
+                        .id("expanded-shelf-next")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(orbit_icon("right", 16.0, theme.frame))
+                        .into_any_element()
+                };
                 row.child(
                     div()
                         .debug_selector(|| "expanded-shelf-chevrons".to_owned())
@@ -1086,64 +1128,8 @@ impl ExpandedView {
                         .items_center()
                         .gap(px(2.0))
                         .flex_none()
-                        .child(
-                            div()
-                                .id("expanded-shelf-prev")
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(can_prev, |el| {
-                                    let hover = theme.hover;
-                                    el.cursor_pointer()
-                                        .hover(move |s| s.bg(hover))
-                                        .orbit_tooltip("Previous notes")
-                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                            window.prevent_default();
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            pager_prev.page_by(&scroll_prev, px(page_step), cx);
-                                            window.refresh();
-                                        })
-                                })
-                                .child(orbit_icon(
-                                    "previous",
-                                    16.0,
-                                    if can_prev { theme.ink } else { theme.frame },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("expanded-shelf-next")
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(can_next, |el| {
-                                    let hover = theme.hover;
-                                    el.cursor_pointer()
-                                        .hover(move |s| s.bg(hover))
-                                        .orbit_tooltip("More notes")
-                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                            window.prevent_default();
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            pager_next.page_by(&scroll_next, px(-page_step), cx);
-                                            window.refresh();
-                                        })
-                                })
-                                .child(orbit_icon(
-                                    "right",
-                                    16.0,
-                                    if can_next { theme.ink } else { theme.frame },
-                                )),
-                        ),
+                        .child(prev_btn)
+                        .child(next_btn),
                 )
             })
             .child(div().flex_1().min_w(px(4.0)))
@@ -1169,16 +1155,11 @@ impl ExpandedView {
 
         let reduce_motion = cx.reduce_motion();
         let active_keys: Vec<FlipKey> = all_notes.iter().map(|n| FlipKey::Note(n.id)).collect();
-        let scope_key = FlipLayout::scope_key(
-            state.in_vault,
-            tab as usize,
-            &state.search_query,
-            active_tag.as_deref(),
-        );
+        let scope = FlipScope::new(state.in_vault, tab as usize, active_tag.as_deref());
         #[allow(clippy::cast_possible_truncation)]
         let tile_sig = tile_w.round() as i32;
         self.flip
-            .prepare(scope_key, tile_sig, &active_keys, reduce_motion);
+            .prepare(scope, tile_sig, &active_keys, reduce_motion);
 
         let mut tiles_strip = div()
             .id(("expanded-shelf-tiles", tab as usize))
@@ -1589,6 +1570,7 @@ impl ExpandedView {
                     icon_size: 18.0,
                     active_radius: 11.0,
                     selected: is_pinned,
+                    spinning: false,
                     idle_bg: None,
                     hover_bg: theme.hover,
                     active_bg: theme.pin_bg,
@@ -1721,61 +1703,60 @@ impl ExpandedView {
         }
         let select_bg = theme.select;
         let accent_c = theme.accent;
-        tags_wrap = tags_wrap.child(
-            self.modal_inputs.menus.tag.wrap(
-                div()
-                    .id("insp-add-tag")
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded_full()
-                    .bg(theme.panel)
-                    .border_1()
-                    .border_color(theme.line)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(select_bg).border_color(accent_c).text_color(accent_c))
-                    .when(self.store.read(cx).dialog.is_none(), |el| {
-                        el.orbit_tooltip("Add tag")
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        store_add_tag.update(cx, |s, cx| {
-                            s.open_dialog(ActiveDialog::AddTag, cx);
-                        });
-                    })
-                    .child(orbit_icon("plus", 12.0, theme.muted))
-                    .child("Tag"),
-            ),
-        );
+        tags_wrap = tags_wrap.child(self.modal_inputs.menus.tag.wrap(ExpressivePillButton {
+            id: "insp-add-tag".into(),
+            label: "Tag".into(),
+            icon_name: Some("plus".into()),
+            icon_size: 12.0,
+            icon_fg: None,
+            height: 28.0,
+            pad_x: 10.0,
+            gap: 5.0,
+            text_size: 12.0,
+            font_weight: FontWeight::MEDIUM,
+            idle_radius: 14.0,
+            hover_radius: 10.0,
+            bg: theme.panel,
+            fg: theme.muted,
+            hover_fg: Some(accent_c),
+            border: Some(theme.line),
+            hover_border: Some(accent_c),
+            hover_bg: select_bg,
+            tooltip: None,
+            enter_icon: false,
+            spinning: false,
+            on_click: Rc::new(move |_, _, cx| {
+                store_add_tag.update(cx, |s, cx| {
+                    s.open_dialog(ActiveDialog::AddTag, cx);
+                });
+            }),
+        }));
 
         let hover_bg = theme.hover;
         let accent = theme.accent;
-        let export_btn = div()
-            .id("insp-export-btn")
-            .h(px(36.0))
-            .px(px(15.0))
-            .rounded_full()
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.line)
-            .text_color(theme.ink)
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.border_color(accent).bg(hover_bg))
-            .active(|s| s.rounded(px(9.0)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| {
+        let export_btn = ExpressivePillButton {
+            id: "insp-export-btn".into(),
+            label: if is_private { "Copy" } else { "Export" }.into(),
+            icon_name: Some(if is_private { "copy" } else { "download" }.into()),
+            icon_size: 15.0,
+            icon_fg: Some(theme.accent),
+            height: 36.0,
+            pad_x: 15.0,
+            gap: 6.0,
+            text_size: 13.0,
+            font_weight: FontWeight::MEDIUM,
+            idle_radius: 18.0,
+            hover_radius: 13.0,
+            bg: theme.surface,
+            fg: theme.ink,
+            hover_fg: None,
+            border: Some(theme.line),
+            hover_border: Some(accent),
+            hover_bg,
+            tooltip: None,
+            enter_icon: false,
+            spinning: false,
+            on_click: Rc::new(move |_, _, cx| {
                 store_export_btn.update(cx, |s, cx| {
                     if is_private {
                         s.copy_active_note(cx);
@@ -1783,13 +1764,8 @@ impl ExpandedView {
                         s.export_active_note(cx);
                     }
                 });
-            })
-            .child(orbit_icon(
-                if is_private { "copy" } else { "download" },
-                15.0,
-                theme.accent,
-            ))
-            .child(if is_private { "Copy" } else { "Export" });
+            }),
+        };
 
         div()
             .id("expanded-inspector")
@@ -1980,43 +1956,31 @@ impl ExpandedView {
             for (idx, item) in tools.iter().enumerate() {
                 if let Some((action, icon_name, text_label, tip)) = *item {
                     let is_on = active_fmt.is_active(action);
-                    let fg = if is_on { accent_hi } else { ink };
                     let ed = self.body_editor.clone();
                     let st = self.store.clone();
-                    row = row.child(
-                        div()
-                            .id(("expanded-fmt-btn", idx))
-                            .w(px(32.0))
-                            .h(px(30.0))
-                            .rounded_full()
-                            .when(is_on, |el| el.bg(select_hi))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .font_family(FONT_DISPLAY)
-                            .text_size(px(12.5))
-                            .font_weight(if is_on {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if is_on { accent_hi } else { theme.muted })
-                            .hover(move |s| {
-                                s.bg(if is_on { select_hi } else { panel })
-                                    .text_color(if is_on { accent_hi } else { ink })
-                            })
-                            .orbit_tooltip_side(TooltipSide::Top, tip)
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, window, cx| {
-                                apply_format_action(action, &ed, &st, window, cx);
-                            })
-                            .when_some(icon_name, |el, ic| el.child(orbit_icon(ic, 16.0, fg)))
-                            .when_some(text_label, ParentElement::child),
-                    );
+                    row = row.child(ExpressiveFormatButton {
+                        id: ("expanded-fmt-btn", idx).into(),
+                        width: 32.0,
+                        height: 30.0,
+                        icon_name,
+                        icon_size: 16.0,
+                        text_label,
+                        text_size: 12.5,
+                        tooltip: tip,
+                        active: is_on,
+                        idle_fg: if icon_name.is_some() {
+                            ink
+                        } else {
+                            theme.muted
+                        },
+                        active_fg: accent_hi,
+                        hover_fg: ink,
+                        hover_bg: panel,
+                        active_bg: select_hi,
+                        on_click: Rc::new(move |_, window, cx| {
+                            apply_format_action(action, &ed, &st, window, cx);
+                        }),
+                    });
                 } else {
                     row = row.child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line));
                 }
@@ -2025,27 +1989,25 @@ impl ExpandedView {
             let st_img = self.store.clone();
             row = row
                 .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.line))
-                .child(
-                    div()
-                        .id("expanded-fmt-btn-image")
-                        .w(px(32.0))
-                        .h(px(30.0))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(panel))
-                        .orbit_tooltip_side(TooltipSide::Top, "Attach image")
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(move |_, window, cx| {
-                            pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
-                        })
-                        .child(orbit_icon("image", 16.0, ink)),
-                );
+                .child(ExpressiveFormatButton {
+                    id: "expanded-fmt-btn-image".into(),
+                    width: 32.0,
+                    height: 30.0,
+                    icon_name: Some("image"),
+                    icon_size: 16.0,
+                    text_label: None,
+                    text_size: 12.5,
+                    tooltip: "Attach image",
+                    active: false,
+                    idle_fg: ink,
+                    active_fg: accent_hi,
+                    hover_fg: ink,
+                    hover_bg: panel,
+                    active_bg: select_hi,
+                    on_click: Rc::new(move |_, window, cx| {
+                        pick_and_attach_images(ed_img.clone(), st_img.clone(), window, cx);
+                    }),
+                });
             div()
                 .w_full()
                 .pt(px(8.0))

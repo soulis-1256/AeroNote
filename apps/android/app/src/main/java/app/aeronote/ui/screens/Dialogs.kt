@@ -305,7 +305,9 @@ fun AeroNoteDialogs(
         ActiveDialog.ConfirmBulkDelete, is ActiveDialog.EmptyArchive -> {
             val archive = dialog as? ActiveDialog.EmptyArchive
             val count = archive?.ids?.size ?: state.bulkSelected.size
-            val heading = if (archive != null) "Empty archive?" else if (count == 1) {
+            val heading = if (archive != null) {
+                if (archive.private) "Empty private archive?" else "Empty archive?"
+            } else if (count == 1) {
                 state.bulkSelected.firstOrNull()
                     ?.let { formatDeleteNoteHeading(resolveDeleteTitle(state, it)) }
                     ?: "Delete note?"
