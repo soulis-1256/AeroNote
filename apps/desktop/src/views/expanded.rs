@@ -69,6 +69,7 @@ pub struct ExpandedView {
     lock_expand: Transition,
     flip: FlipLayout,
     shelf_pager: HorizontalPager,
+    pointer_guard: super::PointerEntranceGuard,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,6 +220,8 @@ impl ExpandedView {
             cx,
         ));
 
+        let pointer_guard = super::PointerEntranceGuard::install(window, cx);
+
         Self {
             focus_handle,
             search_input,
@@ -241,6 +244,7 @@ impl ExpandedView {
             lock_expand: Transition::default(),
             flip: FlipLayout::new(),
             shelf_pager: HorizontalPager::default(),
+            pointer_guard,
             store,
             _subscriptions: subscriptions,
         }
@@ -2343,6 +2347,7 @@ impl Render for ExpandedView {
                 el.child(scroll.overlay(&theme, cx))
             })
             .when_some(tooltip_overlay, ParentElement::child)
+            .child(self.pointer_guard.probe())
             .into_any_element()
     }
 }

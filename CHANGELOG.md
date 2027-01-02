@@ -15,10 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - **Desktop hide-to-tray icon:** Replaced the window-bar `X` icon with a `-` (hide) icon across Desktop Compact and Expanded headers to reflect hiding to the system tray instead of quitting.
 - **Private Vault action labels:** Primary collection actions and empty-archive confirmations now read **New private note** and **Empty private archive** while inside Private Notes across Desktop and Android.
+- **Material 3 Expressive Desktop Settings:** Upgraded Settings and AI Assistant permission rows with tonal squircle icon badges, full-row hover/click interaction across toggles and pickers, and whole-row action tiles for Notes folder, Search index, Trash (with live item count), and PIN management.
 
 ### Fixed
 - **Offline delete & archive sync respawn:** Fixed offline note deletion, archiving, and Trash Undo so each note preserves its original identity and sync ancestor instead of respawning as a duplicate live note after reconnecting; genuine concurrent edit-vs-delete conflicts now follow latest-change-wins (with any overwritten offline edit still backed up in local Trash).
 - **Desktop toast hover pass-through & Edit toolbar overlap:** Desktop toast pills now block hover and click pass-through to controls underneath them and lift above the formatting toolbar in Expanded Edit mode.
+- **Phantom hover on tray reopen & edge tooltip alignment:** Reopening a Desktop window from the system tray on Wayland no longer inherits a stale hover highlight over the previously clicked button, and tooltips on edge-hugging buttons now align flush with their trigger instead of shifting inward.
 
 ## [0.5.0] - 2027-01-01
 

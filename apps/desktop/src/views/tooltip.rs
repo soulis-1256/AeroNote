@@ -350,29 +350,24 @@ pub fn render_orbit_tooltip(
         1.0 - (1.0 - raw).powi(3)
     };
 
-    let resolved_side = resolve_side(side, bounds, window.bounds().size);
-    let (attach_anchor, tip_anchor, offset) = match resolved_side {
-        TooltipSide::Top => (
-            Anchor::TopCenter,
-            Anchor::BottomCenter,
-            point(px(0.0), px(-3.0 - 5.0 * progress)),
+    let win_size = window.viewport_size();
+    let pad = gpui_component::window_paddings(window);
+    let client_inset = window.client_inset().unwrap_or(px(0.0));
+    let visible = Bounds::new(
+        point(pad.left, pad.top),
+        gpui::size(
+            (win_size.width - pad.left - pad.right).max(px(1.0)),
+            (win_size.height - pad.top - pad.bottom).max(px(1.0)),
         ),
-        TooltipSide::Bottom | TooltipSide::Auto => (
-            Anchor::BottomCenter,
-            Anchor::TopCenter,
-            point(px(0.0), px(3.0 + 5.0 * progress)),
-        ),
-        TooltipSide::Right => (
-            Anchor::RightCenter,
-            Anchor::LeftCenter,
-            point(px(5.0 + 5.0 * progress), px(0.0)),
-        ),
-    };
+    );
+    let resolved_side = resolve_side(side, bounds, visible);
+    let (attach_anchor, tip_anchor, offset) =
+        resolve_anchors(resolved_side, bounds, visible, progress);
 
     let (text, shortcut) = split_tooltip_shortcut(label.as_ref());
     let keycap_bg = theme.surface.opacity(0.15);
     let keycap_ink = theme.surface.opacity(0.92);
-    let max_w = compute_tooltip_max_width(resolved_side, bounds, window.bounds().size);
+    let max_w = compute_tooltip_max_width(resolved_side, bounds, visible);
 
     let pill = div()
         .debug_selector(|| "orbit-tooltip-pill".to_owned())
@@ -416,13 +411,22 @@ pub fn render_orbit_tooltip(
             )
         });
 
+    // Compensate for GPUI's `anchored()` unconditionally adding `window.client_inset` to the
+    // snap margin even when a Linux tiled window draws zero shadow padding (`pad == 0`).
+    let snap_edges = gpui::Edges {
+        top: pad.top + px(TOOLTIP_MARGIN) - client_inset,
+        right: pad.right + px(TOOLTIP_MARGIN) - client_inset,
+        bottom: pad.bottom + px(TOOLTIP_MARGIN) - client_inset,
+        left: pad.left + px(TOOLTIP_MARGIN) - client_inset,
+    };
+
     Some(
         deferred(
             anchored()
                 .attach(bounds, attach_anchor)
                 .anchor(tip_anchor)
                 .offset(offset)
-                .snap_to_window_with_margin(px(10.0))
+                .snap_to_window_with_margin(snap_edges)
                 .child(pill),
         )
         .with_priority(300)
@@ -436,27 +440,62 @@ const TOOLTIP_MAX_WIDTH: f32 = 280.0;
 fn compute_tooltip_max_width(
     side: TooltipSide,
     bounds: Bounds<Pixels>,
-    win_size: gpui::Size<Pixels>,
+    visible: Bounds<Pixels>,
 ) -> f32 {
     let available = match side {
-        TooltipSide::Right => f32::from(win_size.width - bounds.right()) - TOOLTIP_MARGIN - 12.0,
+        TooltipSide::Right => f32::from(visible.right() - bounds.right()) - TOOLTIP_MARGIN - 12.0,
         TooltipSide::Top | TooltipSide::Bottom | TooltipSide::Auto => {
-            f32::from(win_size.width) - 2.0 * TOOLTIP_MARGIN
+            f32::from(visible.size.width) - 2.0 * TOOLTIP_MARGIN
         }
     };
     available.clamp(120.0, TOOLTIP_MAX_WIDTH)
 }
 
-fn resolve_side(
+fn resolve_anchors(
     side: TooltipSide,
     bounds: Bounds<Pixels>,
-    win_size: gpui::Size<Pixels>,
-) -> TooltipSide {
+    visible: Bounds<Pixels>,
+    progress: f32,
+) -> (Anchor, Anchor, gpui::Point<Pixels>) {
+    // Edge-hugging buttons align flush with their own edge within the visible frame so tooltips
+    // stay visually locked to their trigger without overflowing or over-clamping.
+    let near_right = bounds.right() >= visible.right() - px(72.0);
+    let near_left = bounds.left() <= visible.left() + px(72.0);
+    match side {
+        TooltipSide::Top => {
+            let (attach, tip) = if near_right {
+                (Anchor::TopRight, Anchor::BottomRight)
+            } else if near_left {
+                (Anchor::TopLeft, Anchor::BottomLeft)
+            } else {
+                (Anchor::TopCenter, Anchor::BottomCenter)
+            };
+            (attach, tip, point(px(0.0), px(-3.0 - 5.0 * progress)))
+        }
+        TooltipSide::Bottom | TooltipSide::Auto => {
+            let (attach, tip) = if near_right {
+                (Anchor::BottomRight, Anchor::TopRight)
+            } else if near_left {
+                (Anchor::BottomLeft, Anchor::TopLeft)
+            } else {
+                (Anchor::BottomCenter, Anchor::TopCenter)
+            };
+            (attach, tip, point(px(0.0), px(3.0 + 5.0 * progress)))
+        }
+        TooltipSide::Right => (
+            Anchor::RightCenter,
+            Anchor::LeftCenter,
+            point(px(5.0 + 5.0 * progress), px(0.0)),
+        ),
+    }
+}
+
+fn resolve_side(side: TooltipSide, bounds: Bounds<Pixels>, visible: Bounds<Pixels>) -> TooltipSide {
     match side {
         TooltipSide::Auto => {
-            if win_size.width >= px(640.0) && bounds.right() <= px(86.0) {
+            if visible.size.width >= px(640.0) && bounds.right() <= visible.left() + px(86.0) {
                 TooltipSide::Right
-            } else if bounds.bottom() >= win_size.height - px(72.0) {
+            } else if bounds.bottom() >= visible.bottom() - px(72.0) {
                 TooltipSide::Top
             } else {
                 TooltipSide::Bottom
@@ -516,11 +555,11 @@ mod tests {
 
     #[test]
     fn tooltip_max_width_clamps_for_compact_and_right_anchored_bounds() {
-        let compact = size(px(396.0), px(550.0));
+        let compact = Bounds::new(point(px(0.0), px(0.0)), size(px(396.0), px(550.0)));
         let right_edge_switch = Bounds::new(point(px(320.0), px(120.0)), size(px(46.0), px(28.0)));
         let max_w = compute_tooltip_max_width(TooltipSide::Bottom, right_edge_switch, compact);
         assert!((max_w - 280.0).abs() < 0.01);
-        let tiny = size(px(220.0), px(400.0));
+        let tiny = Bounds::new(point(px(0.0), px(0.0)), size(px(220.0), px(400.0)));
         assert!(
             (compute_tooltip_max_width(TooltipSide::Bottom, right_edge_switch, tiny) - 200.0).abs()
                 < 0.01
@@ -533,7 +572,7 @@ mod tests {
 
     #[test]
     fn auto_side_places_left_rail_right_and_bottom_toolbar_above() {
-        let expanded = size(px(1080.0), px(700.0));
+        let expanded = Bounds::new(point(px(0.0), px(0.0)), size(px(1080.0), px(700.0)));
         let rail_btn = Bounds::new(point(px(14.0), px(120.0)), size(px(45.0), px(45.0)));
         assert_eq!(
             resolve_side(TooltipSide::Auto, rail_btn, expanded),
@@ -550,6 +589,30 @@ mod tests {
         assert_eq!(
             resolve_side(TooltipSide::Auto, top_btn, expanded),
             TooltipSide::Bottom
+        );
+
+        let right_edge_btn = Bounds::new(point(px(1038.0), px(18.0)), size(px(34.0), px(34.0)));
+        assert_eq!(
+            resolve_anchors(TooltipSide::Bottom, right_edge_btn, expanded, 1.0).0,
+            Anchor::BottomRight
+        );
+        assert_eq!(
+            resolve_anchors(TooltipSide::Bottom, right_edge_btn, expanded, 1.0).1,
+            Anchor::TopRight
+        );
+
+        // Floating window with 20px Wayland shadow padding on each side.
+        let floating = Bounds::new(point(px(20.0), px(20.0)), size(px(1080.0), px(700.0)));
+        let floating_right_btn = Bounds::new(point(px(1055.0), px(31.0)), size(px(34.0), px(34.0)));
+        assert_eq!(
+            resolve_anchors(TooltipSide::Bottom, floating_right_btn, floating, 1.0).0,
+            Anchor::BottomRight
+        );
+
+        let center_btn = Bounds::new(point(px(500.0), px(18.0)), size(px(34.0), px(34.0)));
+        assert_eq!(
+            resolve_anchors(TooltipSide::Bottom, center_btn, expanded, 1.0).0,
+            Anchor::BottomCenter
         );
     }
 }

@@ -16,8 +16,9 @@ use crate::store::{
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::motion::{
-    AliveSwapIcon, ExpressiveDropdownTrigger, ExpressiveMenuItem, ExpressivePillButton,
-    ExpressivePinKey, ExpressivePinSubmit, SmoothScroll, Transition, entrance, error_shake_x,
+    AliveSwapIcon, ClickHandler, ExpressiveDropdownTrigger, ExpressiveMenuItem,
+    ExpressivePillButton, ExpressivePinKey, ExpressivePinSubmit, ExpressiveSettingsRow,
+    SmoothScroll, Transition, entrance, error_shake_x,
 };
 use crate::views::tooltip::OrbitTooltipExt as _;
 use crate::views::{
@@ -1229,27 +1230,34 @@ pub fn render_mcp_panel(
         .child(steps_col)
         .child(setup_actions);
 
+    let store_en_row = store.clone();
+    let store_wr_row = store.clone();
+    let store_vault_row = store.clone();
+    let store_http_row = store.clone();
     let controls = settings_group(
         vec![
-            setting_row(
+            setting_row_toggle(
+                "mcp-row-enable",
                 Some("server"),
                 "Allow AI assistants",
                 "Let compatible AI apps work with your notes on this computer.",
                 orbit_switch("mcp-enable-sw", enabled, theme, move |_, _, cx| {
                     store_en.update(cx, AppStore::toggle_mcp_enabled);
                 }),
-                theme,
+                move |_, _, cx| store_en_row.update(cx, AppStore::toggle_mcp_enabled),
             ),
-            setting_row(
+            setting_row_toggle(
+                "mcp-row-writes",
                 Some("pencil"),
                 "Allow editing notes",
                 "Turn off if you only want AI apps to read your notes.",
                 orbit_switch("mcp-writes-sw", allow_writes, theme, move |_, _, cx| {
                     store_wr.update(cx, AppStore::toggle_mcp_allow_writes);
                 }),
-                theme,
+                move |_, _, cx| store_wr_row.update(cx, AppStore::toggle_mcp_allow_writes),
             ),
-            setting_row(
+            setting_row_toggle(
+                "mcp-row-vault",
                 Some("lock"),
                 "Include private notes",
                 if !vault_unlocked {
@@ -1262,9 +1270,10 @@ pub fn render_mcp_panel(
                 orbit_switch("mcp-vault-sw", mcp_vault, theme, move |_, _, cx| {
                     store_vault.update(cx, AppStore::toggle_mcp_private_vault);
                 }),
-                theme,
+                move |_, _, cx| store_vault_row.update(cx, AppStore::toggle_mcp_private_vault),
             ),
-            setting_row(
+            setting_row_toggle(
+                "mcp-row-http",
                 Some("terminal"),
                 "Local web connection",
                 if http_enabled && enabled {
@@ -1280,7 +1289,7 @@ pub fn render_mcp_panel(
                         store_http.update(cx, AppStore::toggle_mcp_http);
                     },
                 ),
-                theme,
+                move |_, _, cx| store_http_row.update(cx, AppStore::toggle_mcp_http),
             ),
         ],
         theme,
@@ -1401,28 +1410,38 @@ pub fn render_settings_panel(
     );
 
     let st_smooth_typing = store.clone();
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut appearance_rows = vec![
-        setting_row(
+    let st_smooth_typing_row = store.clone();
+    let store_dark_row = store.clone();
+    let dark_row = if state.settings.matugen {
+        setting_row_control(
             Some(if is_dark { "moon" } else { "sun" }),
             "Dark mode",
-            if state.settings.matugen {
-                "Following Dux Matugen desktop theme."
-            } else {
-                "Use a dark color scheme."
-            },
+            "Following Dux Matugen desktop theme.",
             dark_switch,
-            theme,
-        ),
-        setting_row_responsive(
+            false,
+        )
+    } else {
+        setting_row_toggle(
+            "set-row-dark",
+            Some(if is_dark { "moon" } else { "sun" }),
+            "Dark mode",
+            "Use a dark color scheme.",
+            dark_switch,
+            move |_, _, cx| store_dark_row.update(cx, AppStore::toggle_dark_mode),
+        )
+    };
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut appearance_rows = vec![
+        dark_row,
+        setting_row_control(
             Some("eye"),
             "Open in preview",
             "New notes always open in edit mode.",
             preview_controls,
             compact,
-            theme,
         ),
-        setting_row(
+        setting_row_toggle(
+            "set-row-smooth-typing",
             Some("pencil"),
             "Smooth typing",
             "Animate the editor cursor smoothly as you move and type.",
@@ -1436,29 +1455,49 @@ pub fn render_settings_panel(
                     });
                 },
             ),
-            theme,
+            move |_, _, cx| {
+                st_smooth_typing_row.update(cx, |s, cx| {
+                    s.set_preference(|prefs| prefs.smooth_typing = !prefs.smooth_typing, cx);
+                });
+            },
         ),
     ];
     #[cfg(target_os = "linux")]
     {
         let st = store.clone();
-        appearance_rows.push(setting_row(
+        let st_row = store.clone();
+        appearance_rows.push(setting_row_toggle(
+            "set-row-dux",
             Some("palette"),
             "Dux Matugen",
             "Follow your desktop colors.",
             orbit_switch("set-dux", state.settings.matugen, theme, move |_, _, cx| {
                 st.update(cx, AppStore::toggle_matugen);
             }),
-            theme,
+            move |_, _, cx| st_row.update(cx, AppStore::toggle_matugen),
         ));
     }
     let appearance = settings_group(appearance_rows, theme);
 
     let st_trash = store.clone();
     let st_retention = store.clone();
+    let st_retention_row = store.clone();
     let st_attachments = store.clone();
+    let st_attachments_row = store.clone();
     let days = state.settings.trash_days;
     let attachment_days = state.settings.attachment_cleanup_days;
+    let trash_count = state.trash_count;
+    let trash_badge = if trash_count == 0 {
+        (SharedString::from("Empty"), theme.muted, theme.soft)
+    } else if trash_count == 1 {
+        (SharedString::from("1 note"), theme.accent, theme.select)
+    } else {
+        (
+            SharedString::from(format!("{trash_count} notes")),
+            theme.accent,
+            theme.select,
+        )
+    };
     let format_days = |n: u32| -> String {
         match n {
             0 => "Never".to_owned(),
@@ -1468,35 +1507,38 @@ pub fn render_settings_panel(
     };
     let storage = settings_group(
         vec![
-            setting_row_responsive(
+            setting_row_action(
+                "set-open-vault",
                 Some("folder"),
                 "Notes folder",
                 &vault_path,
-                tonal_action_btn("set-open-vault", "Open", theme, move |_, _, cx| {
-                    store_open_dir.update(cx, AppStore::open_vault_folder);
-                }),
-                compact,
-                theme,
+                true,
+                None,
+                Some("external-link"),
+                move |_, _, cx| store_open_dir.update(cx, AppStore::open_vault_folder),
             ),
-            setting_row(
-                Some("restore"),
+            setting_row_action(
+                "set-rebuild-fts",
+                Some("search"),
                 "Search index",
                 "Refresh if search results seem out of date.",
-                tonal_action_btn("set-rebuild-fts", "Refresh", theme, move |_, _, cx| {
-                    store_rebuild.update(cx, AppStore::rebuild_fts_index);
-                }),
-                theme,
+                false,
+                None,
+                Some("restore"),
+                move |_, _, cx| store_rebuild.update(cx, AppStore::rebuild_fts_index),
             ),
-            setting_row(
+            setting_row_action(
+                "open-trash",
                 Some("trash"),
                 "Trash",
                 "Recover deleted notes.",
-                tonal_action_btn("open-trash", "Open", theme, move |_, _, cx| {
-                    st_trash.update(cx, |s, cx| s.open_dialog(ActiveDialog::Trash, cx));
-                }),
-                theme,
+                false,
+                Some(trash_badge),
+                Some("right"),
+                move |_, _, cx| st_trash.update(cx, |s, cx| s.open_dialog(ActiveDialog::Trash, cx)),
             ),
-            setting_row(
+            setting_row_picker(
+                "set-row-retention",
                 Some("clock"),
                 "Empty trash after",
                 "Removes older trashed notes immediately.",
@@ -1515,9 +1557,17 @@ pub fn render_settings_panel(
                         });
                     },
                 )),
-                theme,
+                move |_, _, cx| {
+                    st_retention_row.update(cx, |s, cx| {
+                        s.open_dialog(
+                            ActiveDialog::SettingsPicker(SettingsPickerKind::Retention),
+                            cx,
+                        );
+                    });
+                },
             ),
-            setting_row(
+            setting_row_picker(
+                "set-row-attachments",
                 Some("image"),
                 "Clean unused attachments after",
                 "Removes images no longer used by any note or trash.",
@@ -1538,7 +1588,14 @@ pub fn render_settings_panel(
                         });
                     },
                 )),
-                theme,
+                move |_, _, cx| {
+                    st_attachments_row.update(cx, |s, cx| {
+                        s.open_dialog(
+                            ActiveDialog::SettingsPicker(SettingsPickerKind::Attachments),
+                            cx,
+                        );
+                    });
+                },
             ),
         ],
         theme,
@@ -1594,16 +1651,19 @@ pub fn render_settings_panel(
         theme,
     );
 
+    let store_startup_row = store.clone();
+    let store_blur_row = store.clone();
+    let store_pin_expanded_row = store.clone();
     let mut window_tray_rows = vec![
-        setting_row_responsive(
+        setting_row_control(
             Some("monitor"),
             "Default window",
             "Choose how AeroNote opens from the launcher or system tray.",
             window_mode_group,
             compact,
-            theme,
         ),
-        setting_row(
+        setting_row_toggle(
+            "set-row-startup",
             Some("arrow"),
             "Launch at login",
             "Start AeroNote in the system tray when you log in.",
@@ -1615,20 +1675,22 @@ pub fn render_settings_panel(
                     store_startup.update(cx, AppStore::toggle_start_on_startup);
                 },
             ),
-            theme,
+            move |_, _, cx| store_startup_row.update(cx, AppStore::toggle_start_on_startup),
         ),
-        setting_row(
+        setting_row_toggle(
+            "set-row-blur",
             Some("eye"),
             "Hide when clicking outside",
             "Automatically close the compact window when it loses focus.",
             orbit_switch("set-blur-sw", hide_on_blur, theme, move |_, _, cx| {
                 store_blur.update(cx, AppStore::toggle_hide_on_blur);
             }),
-            theme,
+            move |_, _, cx| store_blur_row.update(cx, AppStore::toggle_hide_on_blur),
         ),
     ];
     if crate::hyprland::is_hyprland() {
-        window_tray_rows.push(setting_row(
+        window_tray_rows.push(setting_row_toggle(
+            "set-row-pin-expanded",
             Some("pin"),
             "Pin expanded window across workspaces",
             "Keep the expanded window visible on every Hyprland workspace.",
@@ -1640,15 +1702,17 @@ pub fn render_settings_panel(
                     store_pin_expanded.update(cx, AppStore::toggle_pin_expanded_window);
                 },
             ),
-            theme,
+            move |_, _, cx| store_pin_expanded_row.update(cx, AppStore::toggle_pin_expanded_window),
         ));
     }
     let window_tray = settings_group(window_tray_rows, theme);
 
     let store_lock_picker = store.clone();
+    let store_lock_picker_row = store.clone();
     let vault_sec = settings_group(
         vec![
-            setting_row(
+            setting_row_action(
+                "set-change-pin",
                 Some("lock"),
                 if vault_init {
                     "Change PIN"
@@ -1660,23 +1724,21 @@ pub fn render_settings_panel(
                 } else {
                     "Protect private notes with a 4-digit PIN."
                 },
-                tonal_action_btn(
-                    "set-change-pin",
-                    if vault_init { "Change" } else { "Set PIN" },
-                    theme,
-                    move |_, _, cx| {
-                        store_pin.update(cx, |s, cx| {
-                            if s.vault_initialized {
-                                s.open_change_pin(cx);
-                            } else {
-                                s.open_vault_gate(false, cx);
-                            }
-                        });
-                    },
-                ),
-                theme,
+                false,
+                None,
+                Some("right"),
+                move |_, _, cx| {
+                    store_pin.update(cx, |s, cx| {
+                        if s.vault_initialized {
+                            s.open_change_pin(cx);
+                        } else {
+                            s.open_vault_gate(false, cx);
+                        }
+                    });
+                },
             ),
-            setting_row(
+            setting_row_picker(
+                "set-row-autolock",
                 Some("clock"),
                 "Auto-lock",
                 "Lock private notes automatically after inactivity.",
@@ -1695,7 +1757,14 @@ pub fn render_settings_panel(
                         });
                     },
                 )),
-                theme,
+                move |_, _, cx| {
+                    store_lock_picker_row.update(cx, |s, cx| {
+                        s.open_dialog(
+                            ActiveDialog::SettingsPicker(SettingsPickerKind::AutoLock),
+                            cx,
+                        );
+                    });
+                },
             ),
         ],
         theme,
@@ -1750,9 +1819,10 @@ pub fn render_settings_panel(
             },
         );
 
+    let store_sync_row = store.clone();
     let lan_sec = settings_group(
         vec![
-            setting_row_responsive(
+            setting_row_control(
                 Some("monitor"),
                 "Device name",
                 "Shown to nearby devices when pairing.",
@@ -1779,16 +1849,16 @@ pub fn render_settings_panel(
                     .child(devname_save_btn)
                     .into_any_element(),
                 compact,
-                theme,
             ),
-            setting_row(
+            setting_row_toggle(
+                "set-row-autosync",
                 Some("sync"),
                 "Auto-sync on local network",
                 "Sync automatically with paired devices on the same network.",
                 orbit_switch("set-autosync-sw", auto_sync, theme, move |_, _, cx| {
                     store_sync.update(cx, AppStore::toggle_auto_sync);
                 }),
-                theme,
+                move |_, _, cx| store_sync_row.update(cx, AppStore::toggle_auto_sync),
             ),
         ],
         theme,
@@ -1813,16 +1883,18 @@ pub fn render_settings_panel(
         },
     );
     let store_updates = store.clone();
+    let store_updates_row = store.clone();
     let updates = settings_group(
         vec![
-            setting_row(
+            setting_row_control(
                 Some("download"),
                 concat!("AeroNote v", env!("CARGO_PKG_VERSION")),
                 &description,
                 control,
-                theme,
+                false,
             ),
-            setting_row(
+            setting_row_toggle(
+                "set-row-auto-update",
                 Some("clock"),
                 "Automatic checks",
                 "Check at startup and once a day. Always asks before downloading.",
@@ -1839,7 +1911,14 @@ pub fn render_settings_panel(
                         });
                     },
                 ),
-                theme,
+                move |_, _, cx| {
+                    store_updates_row.update(cx, |s, cx| {
+                        s.set_preference(
+                            |prefs| prefs.check_for_updates = !prefs.check_for_updates,
+                            cx,
+                        );
+                    });
+                },
             ),
         ],
         theme,
@@ -4226,21 +4305,52 @@ fn settings_section(title: &str, card: Div, theme: &OrbitTheme) -> Div {
         .child(card)
 }
 
-/// Stacked settings cards (`20px` outer corners, `6px` inner corners, `3px` gap between rows).
-fn settings_group(rows: Vec<Div>, theme: &OrbitTheme) -> Div {
+struct SettingsRowItem {
+    id: gpui::ElementId,
+    icon_name: Option<&'static str>,
+    label: SharedString,
+    description: SharedString,
+    mono_description: bool,
+    stacked: bool,
+    trailing_badge: Option<(SharedString, gpui::Hsla, gpui::Hsla)>,
+    trailing_icon: Option<&'static str>,
+    trailing_control: Option<AnyElement>,
+    on_click: Option<ClickHandler>,
+}
+
+/// Stacked Material 3 Expressive settings cards (`20px` outer corners, `6px` inner corners, `3px` gap).
+fn settings_group(rows: Vec<SettingsRowItem>, theme: &OrbitTheme) -> Div {
     let count = rows.len();
+    let hover_bg = mix_hsla(theme.panel, theme.accent, 0.075);
+    let press_bg = mix_hsla(theme.panel, theme.accent, 0.13);
+    let icon_idle_fg = mix_hsla(theme.muted, theme.accent, 0.32);
     let mut stack = div().w_full().flex().flex_col().gap(px(3.0));
-    for (idx, row) in rows.into_iter().enumerate() {
+    for (idx, item) in rows.into_iter().enumerate() {
         let top_r = if idx == 0 { 20.0 } else { 6.0 };
         let bottom_r = if idx + 1 == count { 20.0 } else { 6.0 };
-        stack = stack.child(
-            row.bg(theme.panel)
-                .rounded_tl(px(top_r))
-                .rounded_tr(px(top_r))
-                .rounded_bl(px(bottom_r))
-                .rounded_br(px(bottom_r))
-                .overflow_hidden(),
-        );
+        stack = stack.child(ExpressiveSettingsRow {
+            id: item.id,
+            icon_name: item.icon_name,
+            label: item.label,
+            description: item.description,
+            mono_description: item.mono_description,
+            stacked: item.stacked,
+            top_r,
+            bottom_r,
+            panel_bg: theme.panel,
+            hover_bg,
+            press_bg,
+            badge_idle_bg: theme.soft,
+            badge_hover_bg: theme.select,
+            icon_idle_fg,
+            icon_hover_fg: theme.accent,
+            ink: theme.ink,
+            muted: theme.muted,
+            trailing_badge: item.trailing_badge,
+            trailing_icon: item.trailing_icon,
+            trailing_control: item.trailing_control,
+            on_click: item.on_click,
+        });
     }
     stack
 }
@@ -4255,119 +4365,92 @@ fn settings_segment(theme: &OrbitTheme) -> Div {
         .flex_col()
 }
 
-fn setting_row(
+#[allow(clippy::too_many_arguments)]
+fn setting_row_action(
+    id: &'static str,
     icon_name: Option<&'static str>,
     label: &str,
     description: &str,
-    trailing: AnyElement,
-    theme: &OrbitTheme,
-) -> Div {
-    let icon_key = SharedString::from(format!("setting-row-icon-{label}"));
-    div()
-        .w_full()
-        .px(px(14.0))
-        .py(px(12.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .when_some(icon_name, |el, ic| {
-                    el.child(div().pt(px(2.0)).flex_none().child(AliveSwapIcon {
-                        id: icon_key.into(),
-                        icon_name: ic,
-                        size_px: 18.0,
-                        color: theme.muted,
-                        spinning: false,
-                    }))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.ink)
-                                .child(label.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.muted)
-                                .child(description.to_owned()),
-                        ),
-                ),
-        )
-        .child(trailing)
+    mono_description: bool,
+    trailing_badge: Option<(SharedString, gpui::Hsla, gpui::Hsla)>,
+    trailing_icon: Option<&'static str>,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
+) -> SettingsRowItem {
+    SettingsRowItem {
+        id: id.into(),
+        icon_name,
+        label: SharedString::from(label.to_owned()),
+        description: SharedString::from(description.to_owned()),
+        mono_description,
+        stacked: false,
+        trailing_badge,
+        trailing_icon,
+        trailing_control: None,
+        on_click: Some(Rc::new(on_click)),
+    }
 }
 
-fn setting_row_responsive(
+fn setting_row_toggle(
+    id: &'static str,
+    icon_name: Option<&'static str>,
+    label: &str,
+    description: &str,
+    switch_el: AnyElement,
+    on_toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
+) -> SettingsRowItem {
+    SettingsRowItem {
+        id: id.into(),
+        icon_name,
+        label: SharedString::from(label.to_owned()),
+        description: SharedString::from(description.to_owned()),
+        mono_description: false,
+        stacked: false,
+        trailing_badge: None,
+        trailing_icon: None,
+        trailing_control: Some(switch_el),
+        on_click: Some(Rc::new(on_toggle)),
+    }
+}
+
+fn setting_row_picker(
+    id: &'static str,
+    icon_name: Option<&'static str>,
+    label: &str,
+    description: &str,
+    picker_el: AnyElement,
+    on_open: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut App) + 'static,
+) -> SettingsRowItem {
+    SettingsRowItem {
+        id: id.into(),
+        icon_name,
+        label: SharedString::from(label.to_owned()),
+        description: SharedString::from(description.to_owned()),
+        mono_description: false,
+        stacked: false,
+        trailing_badge: None,
+        trailing_icon: None,
+        trailing_control: Some(picker_el),
+        on_click: Some(Rc::new(on_open)),
+    }
+}
+
+fn setting_row_control(
     icon_name: Option<&'static str>,
     label: &str,
     description: &str,
     trailing: AnyElement,
-    compact: bool,
-    theme: &OrbitTheme,
-) -> Div {
-    if !compact {
-        return setting_row(icon_name, label, description, trailing, theme);
+    stacked: bool,
+) -> SettingsRowItem {
+    SettingsRowItem {
+        id: SharedString::from(format!("set-row-{label}")).into(),
+        icon_name,
+        label: SharedString::from(label.to_owned()),
+        description: SharedString::from(description.to_owned()),
+        mono_description: false,
+        stacked,
+        trailing_badge: None,
+        trailing_icon: None,
+        trailing_control: Some(trailing),
+        on_click: None,
     }
-    div()
-        .w_full()
-        .px(px(14.0))
-        .py(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .when_some(icon_name, |el, ic| {
-                    el.child(
-                        div()
-                            .pt(px(2.0))
-                            .flex_none()
-                            .child(orbit_icon(ic, 18.0, theme.muted)),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.ink)
-                                .child(label.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.muted)
-                                .child(description.to_owned()),
-                        ),
-                ),
-        )
-        .child(trailing)
 }

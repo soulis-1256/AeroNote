@@ -6,6 +6,7 @@ mod motion;
 pub mod panels;
 pub mod tooltip;
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::Instant;
@@ -1467,7 +1468,10 @@ pub fn orbit_switch(
         .flex_none()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(on_click)
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            on_click(ev, window, cx);
+        })
         .with_spring(
             id,
             SpringAnimation::new(SpringConfig::new(1024.0, 64.0, 1.0)).to(is_on),
@@ -3534,4 +3538,150 @@ pub fn render_resize_handles() -> Vec<AnyElement> {
             })
             .into_any_element(),
     ]
+}
+
+/// Marker entity owned by [`PointerEntranceGuard`] so `observe_window_bounds` never re-borrows
+/// the root view while resetting a stale Wayland pointer position.
+struct PointerGuardMarker;
+
+/// Prevents newly opened Wayland windows from inheriting the previous closed window's stale
+/// cursor coordinates across both initial creation and subsequent `xdg_toplevel::configure` /
+/// `Window::bounds_changed` events until the compositor delivers a real pointer event.
+///
+/// GPUI's Wayland backend clears `mouse_focused_window` on `drop_window()` without clearing
+/// `mouse_location`, and `Window::bounds_changed()` unconditionally reloads `self.mouse_position`
+/// from `platform_window.mouse_position()` on every configure/resize.
+pub(super) struct PointerEntranceGuard {
+    seen_real_pointer: Rc<Cell<bool>>,
+    in_synthetic_reset: Rc<Cell<bool>>,
+    _marker: Entity<PointerGuardMarker>,
+    _bounds_sub: Subscription,
+}
+
+impl PointerEntranceGuard {
+    /// Installs the guard for `window`, suppressing stale hover coordinates until real pointer
+    /// input arrives.
+    pub(super) fn install(window: &mut Window, cx: &mut App) -> Self {
+        let seen_real_pointer = Rc::new(Cell::new(false));
+        let in_synthetic_reset = Rc::new(Cell::new(false));
+        let marker = cx.new(|_| PointerGuardMarker);
+
+        let seen_for_bounds = Rc::clone(&seen_real_pointer);
+        let reset_for_bounds = Rc::clone(&in_synthetic_reset);
+        let bounds_sub = marker.update(cx, |_, cx| {
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                if !seen_for_bounds.get() {
+                    reset_window_pointer_offscreen_guarded(window, &reset_for_bounds, cx);
+                }
+            })
+        });
+
+        let seen_for_defer = Rc::clone(&seen_real_pointer);
+        let reset_for_defer = Rc::clone(&in_synthetic_reset);
+        window.defer(cx, move |window, cx| {
+            if !seen_for_defer.get() {
+                reset_window_pointer_offscreen_guarded(window, &reset_for_defer, cx);
+            }
+        });
+
+        Self {
+            seen_real_pointer,
+            in_synthetic_reset,
+            _marker: marker,
+            _bounds_sub: bounds_sub,
+        }
+    }
+
+    /// Zero-footprint paint-phase probe mounted on the root element to detect real pointer entry,
+    /// interaction, and leave events without intercepting or altering event dispatch.
+    pub(super) fn probe(&self) -> AnyElement {
+        let seen_move = Rc::clone(&self.seen_real_pointer);
+        let reset_move = Rc::clone(&self.in_synthetic_reset);
+        let seen_down = Rc::clone(&self.seen_real_pointer);
+        let reset_down = Rc::clone(&self.in_synthetic_reset);
+        let seen_scroll = Rc::clone(&self.seen_real_pointer);
+        let reset_scroll = Rc::clone(&self.in_synthetic_reset);
+        let seen_exit = Rc::clone(&self.seen_real_pointer);
+        let reset_exit = Rc::clone(&self.in_synthetic_reset);
+
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                let seen = Rc::clone(&seen_move);
+                let resetting = Rc::clone(&reset_move);
+                window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _window, _cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && !resetting.get()
+                        && ev.position.x > px(-5_000.0)
+                    {
+                        seen.set(true);
+                    }
+                });
+                let seen = Rc::clone(&seen_down);
+                let resetting = Rc::clone(&reset_down);
+                window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, _window, _cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && !resetting.get()
+                        && ev.position.x > px(-5_000.0)
+                    {
+                        seen.set(true);
+                    }
+                });
+                let seen = Rc::clone(&seen_scroll);
+                let resetting = Rc::clone(&reset_scroll);
+                window.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, _window, _cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && !resetting.get()
+                        && ev.position.x > px(-5_000.0)
+                    {
+                        seen.set(true);
+                    }
+                });
+                let seen = Rc::clone(&seen_exit);
+                let resetting = Rc::clone(&reset_exit);
+                window.on_mouse_event(move |_ev: &gpui::MouseExitEvent, phase, _window, _cx| {
+                    if phase == gpui::DispatchPhase::Capture && !resetting.get() {
+                        seen.set(false);
+                    }
+                });
+            },
+        )
+        .size_0()
+        .into_any_element()
+    }
+}
+
+/// Resets a newly mapped window's pointer state offscreen so stale platform coordinates cannot
+/// trigger phantom hover highlights or tooltips before the pointer actually enters the window.
+pub fn reset_window_pointer_offscreen(window: &mut Window, cx: &mut App) {
+    let offscreen = gpui::point(px(-10_000.0), px(-10_000.0));
+    window.dispatch_event(
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: offscreen,
+            pressed_button: None,
+            modifiers: gpui::Modifiers::default(),
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+            position: offscreen,
+            pressed_button: None,
+            modifiers: gpui::Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
+fn reset_window_pointer_offscreen_guarded(
+    window: &mut Window,
+    in_synthetic_reset: &Cell<bool>,
+    cx: &mut App,
+) {
+    if in_synthetic_reset.get() {
+        return;
+    }
+    in_synthetic_reset.set(true);
+    reset_window_pointer_offscreen(window, cx);
+    in_synthetic_reset.set(false);
 }

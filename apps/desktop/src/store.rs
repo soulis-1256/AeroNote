@@ -317,6 +317,7 @@ pub struct AppStore {
     next_update_check: Instant,
     palette: Option<(bool, OrbitTheme)>,
     pub trash: Vec<aeronote_app::TrashItem>,
+    pub trash_count: usize,
     pub device_name: String,
 
     pub search_query: String,
@@ -451,6 +452,7 @@ impl AppStore {
                 None
             },
             trash: Vec::new(),
+            trash_count: 0,
             update: UpdateStatus::Idle,
             next_update_check: Instant::now(),
             settings,
@@ -562,7 +564,10 @@ impl AppStore {
     pub fn open_dialog(&mut self, dialog: ActiveDialog, cx: &mut Context<Self>) {
         if dialog == ActiveDialog::Trash {
             match self.engine.list_trash() {
-                Ok(items) => self.trash = items,
+                Ok(items) => {
+                    self.trash_count = items.len();
+                    self.trash = items;
+                }
                 Err(err) => {
                     self.show_toast(err.to_string(), cx);
                     return;
@@ -838,6 +843,7 @@ impl AppStore {
         self.conflicts = self.engine.list_conflicts().unwrap_or_default();
         self.mcp_private_allowed = self.engine.is_mcp_private_vault_access_allowed();
         self.mcp_audit = self.engine.recent_mcp_audit(MCP_ACTIVITY_LIMIT);
+        self.trash_count = self.engine.list_trash().map_or(0, |items| items.len());
         let departure = self.reload_notes_tracking_departure();
         if just_locked {
             self.select_first_visible_note_if_missing();

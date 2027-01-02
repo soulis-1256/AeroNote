@@ -64,6 +64,7 @@ pub struct CompactView {
     flip: FlipLayout,
     fmt_text_open: bool,
     has_been_activated: bool,
+    pointer_guard: super::PointerEntranceGuard,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -268,6 +269,8 @@ impl CompactView {
             }),
         );
 
+        let pointer_guard = super::PointerEntranceGuard::install(window, cx);
+
         Self {
             focus_handle,
             search_input,
@@ -291,6 +294,7 @@ impl CompactView {
             flip: FlipLayout::new(),
             fmt_text_open: false,
             has_been_activated: initial_active,
+            pointer_guard,
             store,
             _subscriptions: subscriptions,
         }
@@ -2128,6 +2132,7 @@ impl Render for CompactView {
                 el.child(scroll.overlay(&theme, cx))
             })
             .when_some(tooltip_overlay, ParentElement::child)
+            .child(self.pointer_guard.probe())
             .into_any_element()
     }
 }

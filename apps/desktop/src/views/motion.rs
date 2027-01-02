@@ -398,9 +398,11 @@ impl RenderOnce for ExpressiveIconButton {
         let spinning = self.spinning;
         let on_click = self.on_click;
         let tip_side = self.tooltip_side;
+        let id_debug = self.id.to_string();
 
         div()
             .id(self.id)
+            .debug_selector(move || id_debug.clone())
             .w(px(self.btn_size))
             .h(px(self.btn_size))
             .flex_none()
@@ -1089,6 +1091,229 @@ impl RenderOnce for ExpressivePinSubmit {
                                 },
                             ),
                     )
+                },
+            )
+    }
+}
+
+/// Material 3 Expressive segmented settings row with a soft `36×36` tonal squircle icon badge,
+/// optional full-row tactile hover/press response, alive icon choreography, and optional
+/// trailing status pill / circular directional cue.
+#[derive(IntoElement)]
+pub(super) struct ExpressiveSettingsRow {
+    pub id: ElementId,
+    pub icon_name: Option<&'static str>,
+    pub label: SharedString,
+    pub description: SharedString,
+    pub mono_description: bool,
+    pub stacked: bool,
+    pub top_r: f32,
+    pub bottom_r: f32,
+    pub panel_bg: Hsla,
+    pub hover_bg: Hsla,
+    pub press_bg: Hsla,
+    pub badge_idle_bg: Hsla,
+    pub badge_hover_bg: Hsla,
+    pub icon_idle_fg: Hsla,
+    pub icon_hover_fg: Hsla,
+    pub ink: Hsla,
+    pub muted: Hsla,
+    pub trailing_badge: Option<(SharedString, Hsla, Hsla)>,
+    pub trailing_icon: Option<&'static str>,
+    pub trailing_control: Option<AnyElement>,
+    pub on_click: Option<ClickHandler>,
+}
+
+impl RenderOnce for ExpressiveSettingsRow {
+    #[allow(clippy::too_many_lines)]
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let reduce_motion = cx.reduce_motion();
+        let interactive = self.on_click.is_some();
+        let hover_state = window.use_keyed_state(
+            ElementId::from((self.id.clone(), "set-row-hover")),
+            cx,
+            |_, _| false,
+        );
+        let hovered = interactive && *hover_state.read(cx);
+        let swap_t = self.icon_name.map_or(1.0, |ic| {
+            advance_icon_swap(
+                ElementId::from((self.id.clone(), "set-row-swap")),
+                ic,
+                window,
+                cx,
+            )
+        });
+        let row_spring_id = ("set-row-hov", hover_state.entity_id());
+        let badge_spring_id = ("set-row-badge", hover_state.entity_id());
+        let cue_spring_id = ("set-row-cue", hover_state.entity_id());
+
+        let panel_bg = self.panel_bg;
+        let hover_bg = self.hover_bg;
+        let press_bg = self.press_bg;
+        let badge_idle_bg = self.badge_idle_bg;
+        let badge_hover_bg = self.badge_hover_bg;
+        let icon_idle_fg = self.icon_idle_fg;
+        let icon_hover_fg = self.icon_hover_fg;
+        let muted = self.muted;
+        let mono_description = self.mono_description;
+        let stacked = self.stacked;
+
+        let lead = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .when(!stacked, |el| el.flex_1().min_w_0())
+            .when(stacked, Styled::w_full)
+            .when_some(self.icon_name, |el, ic| {
+                el.child(
+                    div()
+                        .size(px(34.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .with_spring(
+                            badge_spring_id,
+                            SpringAnimation::new(SpringConfig::new(920.0, 54.0, 1.0)).to(hovered),
+                            move |badge, phase| {
+                                let h = phase.0.clamp(0.0, 1.0);
+                                let bg = mix_hsla(badge_idle_bg, badge_hover_bg, h);
+                                let fg = mix_hsla(icon_idle_fg, icon_hover_fg, h);
+                                badge
+                                    .rounded(px(11.0 - 2.0 * h))
+                                    .bg(bg)
+                                    .child(orbit_icon_motion(
+                                        ic,
+                                        17.0,
+                                        fg,
+                                        h,
+                                        0.0,
+                                        swap_t,
+                                        false,
+                                        reduce_motion,
+                                    ))
+                            },
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.ink)
+                            .child(self.label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(if mono_description { 11.5 } else { 12.0 }))
+                            .when(mono_description, |d| d.font_family(FONT_MONO).truncate())
+                            .text_color(muted)
+                            .child(self.description),
+                    ),
+            );
+
+        let cue_cluster =
+            (self.trailing_badge.is_some() || self.trailing_icon.is_some()).then(|| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when_some(self.trailing_badge, |el, (txt, fg_c, bg_c)| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .px(px(9.5))
+                                .py(px(4.0))
+                                .rounded_full()
+                                .bg(bg_c)
+                                .font_family(FONT_DISPLAY)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg_c)
+                                .child(txt),
+                        )
+                    })
+                    .when_some(self.trailing_icon, |el, ic| {
+                        el.child(
+                            div()
+                                .size(px(28.0))
+                                .flex_none()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .with_spring(
+                                    cue_spring_id,
+                                    SpringAnimation::new(SpringConfig::new(920.0, 54.0, 1.0))
+                                        .to(hovered),
+                                    move |circle, phase| {
+                                        let h = phase.0.clamp(0.0, 1.0);
+                                        let cue_bg = mix_hsla(badge_idle_bg, badge_hover_bg, h);
+                                        let cue_ink = mix_hsla(muted, icon_hover_fg, h);
+                                        circle.bg(cue_bg).child(orbit_icon_motion(
+                                            ic,
+                                            15.0,
+                                            cue_ink,
+                                            h,
+                                            0.0,
+                                            1.0,
+                                            false,
+                                            reduce_motion,
+                                        ))
+                                    },
+                                ),
+                        )
+                    })
+            });
+
+        div()
+            .id(self.id)
+            .w_full()
+            .overflow_hidden()
+            .px(px(15.0))
+            .py(px(10.5))
+            .rounded_tl(px(self.top_r))
+            .rounded_tr(px(self.top_r))
+            .rounded_bl(px(self.bottom_r))
+            .rounded_br(px(self.bottom_r))
+            .flex()
+            .when(stacked, |el| el.flex_col().gap(px(10.0)))
+            .when(!stacked, |el| {
+                el.flex_row().items_center().justify_between().gap(px(12.0))
+            })
+            .when(interactive, |el| {
+                let hover_state = hover_state.clone();
+                el.cursor_pointer()
+                    .on_hover(move |over, _, cx| {
+                        hover_state.update(cx, |h, cx| {
+                            *h = *over;
+                            cx.notify();
+                        });
+                    })
+                    .active(move |st| st.bg(press_bg))
+                    .when_some(self.on_click, |el, cb| {
+                        el.on_click(move |ev, window, cx| cb(ev, window, cx))
+                    })
+            })
+            .child(lead)
+            .when_some(cue_cluster, ParentElement::child)
+            .when_some(self.trailing_control, ParentElement::child)
+            .with_spring(
+                row_spring_id,
+                SpringAnimation::new(SpringConfig::new(920.0, 54.0, 1.0)).to(hovered),
+                move |row, phase| {
+                    let h = phase.0.clamp(0.0, 1.0);
+                    row.bg(mix_hsla(panel_bg, hover_bg, h))
                 },
             )
     }

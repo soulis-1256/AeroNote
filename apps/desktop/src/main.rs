@@ -2971,4 +2971,88 @@ mod tests {
         );
         engine.shutdown();
     }
+
+    #[gpui::test]
+    fn hide_to_tray_tooltip_aligns_flush_and_reopen_blocks_phantom_hover(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = test_engine(dir.path());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.set_nav(NavDestination::Settings, cx);
+        });
+
+        let handle = cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.run_until_parked();
+
+        // Simulate Linux Wayland CSD client_inset (20px) + compositor configure (`bounds_changed`).
+        view.update(|window, cx| {
+            window.set_client_inset(px(20.0));
+            window.bounds_changed(cx);
+        });
+        view.background_executor
+            .advance_clock(std::time::Duration::from_millis(400));
+        view.run_until_parked();
+
+        // Before any real pointer event, PointerEntranceGuard must keep mouse offscreen even
+        // after `bounds_changed()` reloads `platform_window.mouse_position()`.
+        let mouse_before = view.update(|window, _| window.mouse_position());
+        assert!(
+            mouse_before.x < px(-5_000.0),
+            "fresh window must keep pointer offscreen after bounds_changed: {mouse_before:?}"
+        );
+        assert!(
+            view.debug_bounds("orbit-tooltip-pill").is_none(),
+            "no phantom tooltip should show before real pointer entry"
+        );
+
+        // Let the initial page-reveal entrance settle before querying button bounds.
+        for _ in 0..20 {
+            view.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            view.update(gpui::Window::simulate_next_frame);
+            view.run_until_parked();
+        }
+
+        // Now deliver a real pointer move over the top-right Hide to tray button.
+        let btn_bounds = view
+            .debug_bounds("expanded-panel-close-btn")
+            .expect("expanded panel hide button bounds");
+        view.simulate_mouse_move(btn_bounds.center(), None, gpui::Modifiers::default());
+        view.background_executor
+            .advance_clock(std::time::Duration::from_millis(400));
+        view.run_until_parked();
+
+        let btn_bounds = view
+            .debug_bounds("expanded-panel-close-btn")
+            .expect("expanded panel hide button bounds after settle");
+        let tip_bounds = view
+            .debug_bounds("orbit-tooltip-pill")
+            .expect("Hide to tray tooltip must render on real hover");
+        let right_delta = (f32::from(tip_bounds.right()) - f32::from(btn_bounds.right())).abs();
+        assert!(
+            right_delta <= 2.0,
+            "Hide to tray tooltip right edge must align flush with button (btn={btn_bounds:?}, tip={tip_bounds:?})"
+        );
+        assert!(
+            tip_bounds.top() >= btn_bounds.bottom(),
+            "Hide to tray tooltip must sit below button (btn={btn_bounds:?}, tip={tip_bounds:?})"
+        );
+
+        engine.shutdown();
+    }
 }

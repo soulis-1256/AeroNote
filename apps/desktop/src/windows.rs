@@ -388,6 +388,12 @@ impl WindowController {
                         ctrl.active_mode = Some(mode);
                         ctrl.active_window = Some(handle);
                         let store = ctrl.store.clone();
+                        // GPUI's Wayland backend clears `mouse_focused_window` on `drop_window()`
+                        // without clearing `mouse_location`. Reset immediately here as well as in
+                        // `PointerEntranceGuard` on subsequent `bounds_changed()` configure events.
+                        let _ = handle.update(cx, |_, window, cx| {
+                            crate::views::reset_window_pointer_offscreen(window, cx);
+                        });
                         let expanded = mode == WindowMode::Expanded;
                         if store.read(cx).settings.last_expanded != expanded {
                             store.update(cx, |s, _| {
