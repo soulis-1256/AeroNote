@@ -8,13 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
+Material 3 Expressive visual & motion release introducing Material Symbols Rounded desktop iconography, fluid list and control micro-animations, upgraded segmented Settings tiles, Hyprland expanded-window pinning, and hardened offline delete/archive sync reconciliation.
+
 ### Added
-- **Expressive list, icon, and control animations:** Desktop Compact note lists, Expanded shelf tiles, and Android Pinned/Recent headers now animate smoothly when notes are pinned, unpinned, archived, trashed, restored via Undo, or reordered, and Expanded shelf chevrons scroll smoothly. Across Desktop (with matching Android FAB & vault icon transitions), icons and controls now respond with tactile micro-motion — turning gears, tilting pins, spinning active Sync icons, spin-morphing Light/Dark and Lock/Unlock icons, spring-animated pill buttons and Edit formatting toolbars, animated code-block Copy/checklist transitions, and smooth contextual entrances.
+- **Expressive list, icon, and control animations:** Desktop Compact note lists, Expanded shelf tiles, and Android Pinned/Recent headers now animate smoothly when notes are pinned, unpinned, archived, trashed, restored via Undo, or reordered, and Expanded shelf chevrons scroll smoothly. Across Desktop (with matching Android FAB & vault icon transitions), icons and controls now respond with tactile micro-motion — turning gears, tilting pins, spinning active Sync icons, spin-morphing Light/Dark and Lock/Unlock icons, spring-animated pill buttons and Edit formatting toolbars, animated code-block Copy/checklist transitions, reactive Private Vault PIN feedback, and smooth contextual entrances.
 - **Hyprland expanded-window pinning setting:** Added **Settings → Window & Tray → Pin expanded window across workspaces** on Hyprland (default off; Compact stays pinned across workspaces), updating both the live window and the managed Hyprland rule immediately.
 
 ### Changed
 - **Material Symbols Rounded desktop iconography:** Replaced Desktop's Lucide icon set with official Google Material Symbols Rounded SVGs (exported via `gpui-material-symbols`), adding filled (`FILL=1`) active variants for navigation tabs, pinned indicators, and Private Vault lock states to unify Desktop and Android under Material 3 Expressive.
-- **Desktop hide-to-tray icon:** Replaced the window-bar `X` icon with a `-` (hide) icon across Desktop Compact and Expanded headers to reflect hiding to the system tray instead of quitting.
+- **Desktop hide-to-tray icon:** Replaced the window-bar `X` icon with a `-` (hide) icon across Desktop Compact and Expanded headers to reflect hiding to the system tray instead of quitting, and clarified **Hide compact window when clicking outside** in Settings.
 - **Private Vault action labels:** Primary collection actions and empty-archive confirmations now read **New private note** and **Empty private archive** while inside Private Notes across Desktop and Android.
 - **Material 3 Expressive Desktop Settings:** Upgraded Settings and AI Assistant permission rows with tonal squircle icon badges, full-row hover/click interaction across toggles and pickers, and whole-row action tiles for Notes folder, Search index, Trash (with live item count), and PIN management.
 
@@ -86,7 +90,8 @@ Baseline public release of **AeroNote**, a fast, local-first Markdown notes app 
 - **Built-in MCP server:** connect AI assistants via `aeronote mcp --stdio` or loopback HTTP (`127.0.0.1:3737/mcp`), read-only by default with an AI-edited indicator and Private Vault locked off unless explicitly unlocked and granted.
 - **In-app updates:** check GitHub for new stable releases from **Settings → Updates** on Desktop and Android (with optional automatic checks). User-installed Linux builds, Windows ZIP installs, and signed Android builds download, verify (size + SHA-256 over HTTPS), and install updates directly; Linux system packages link straight to GitHub Releases.
 
-[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/soulis-1256/AeroNote/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/soulis-1256/AeroNote/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/soulis-1256/AeroNote/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/soulis-1256/AeroNote/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/soulis-1256/AeroNote/compare/v0.4.0...v0.4.1

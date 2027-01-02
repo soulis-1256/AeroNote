@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-crypto",
  "aeronote-domain",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-crypto"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-domain",
  "argon2",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-desktop"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-app",
  "aeronote-domain",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-domain"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "serde",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-ffi"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-app",
  "aeronote-crypto",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-mcp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-app",
  "axum",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-storage"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-domain",
  "blake3",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-sync"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aeronote-domain",
  "blake3",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "aeronote-update"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "data-encoding",
