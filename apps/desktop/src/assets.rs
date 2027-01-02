@@ -28,8 +28,9 @@ pub fn register_bundled_fonts(cx: &App) {
     }
 }
 
-/// Asset source supplying official Lucide 24×24 stroke SVG icons (ISC license,
-/// `apps/desktop/assets/icons/LICENSE-LUCIDE`) and the canonical `AeroNote` brand mark.
+/// Asset source supplying official Google Material Symbols Rounded SVG icons (Apache-2.0,
+/// exported via `gpui-material-symbols`, `apps/desktop/assets/icons/LICENSE-MATERIAL-SYMBOLS`)
+/// and the canonical `AeroNote` brand mark.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OrbitAssets;
 
@@ -56,23 +57,27 @@ impl AssetSource for OrbitAssets {
         if let Some(name) = path
             .strip_prefix("icons/")
             .and_then(|rest| rest.strip_suffix(".svg"))
-            && let Some(bytes) = lucide_icon_bytes(name)
+            && let Some(bytes) = material_icon_bytes(name)
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(name) = path
             .strip_prefix("icons-padded/")
             .and_then(|rest| rest.strip_suffix(".svg"))
-            && let Some(bytes) = lucide_icon_bytes(name)
+            && let Some(bytes) = material_icon_bytes(name)
             && let Ok(src) = std::str::from_utf8(bytes)
         {
-            // Expand the 24×24 viewBox to a 60×60 canvas (-18..42) with transparent margin so
-            // rotated/scaled SVGs clipped inside their icon box can never bilinear-sample
-            // neighboring zero-padded sprites in GPUI's monochrome texture atlas.
+            // Expand the 960×960 Material Symbols em square to a 2.5× canvas (-720..1680) with
+            // transparent margin so rotated/scaled SVGs clipped inside their icon box can never
+            // bilinear-sample neighboring zero-padded sprites in GPUI's monochrome texture atlas.
             let padded = src
                 .replacen(r#"width="24""#, r#"width="60""#, 1)
                 .replacen(r#"height="24""#, r#"height="60""#, 1)
-                .replacen(r#"viewBox="0 0 24 24""#, r#"viewBox="-18 -18 60 60""#, 1);
+                .replacen(
+                    r#"viewBox="0 0 960 960""#,
+                    r#"viewBox="-720 -720 2400 2400""#,
+                    1,
+                );
             return Ok(Some(Cow::Owned(padded.into_bytes())));
         }
         Ok(None)
@@ -129,6 +134,7 @@ const ICON_NAMES: &[&str] = &[
     "finger",
     "folder",
     "grid",
+    "grid-filled",
     "heading",
     "image",
     "info",
@@ -137,7 +143,9 @@ const ICON_NAMES: &[&str] = &[
     "list",
     "list-ordered",
     "lock",
+    "lock-filled",
     "mcp",
+    "mcp-filled",
     "md",
     "minus",
     "monitor",
@@ -147,6 +155,7 @@ const ICON_NAMES: &[&str] = &[
     "pencil",
     "phone",
     "pin",
+    "pin-filled",
     "plus",
     "previous",
     "qr",
@@ -158,6 +167,7 @@ const ICON_NAMES: &[&str] = &[
     "select",
     "server",
     "settings",
+    "settings-filled",
     "shield",
     "strike",
     "sun",
@@ -168,14 +178,16 @@ const ICON_NAMES: &[&str] = &[
     "trash",
     "tray",
     "unlock",
+    "unlock-filled",
     "up",
     "warning",
     "wifi",
 ];
 
-/// Returns embedded official Lucide 24×24 SVG bytes for every canonical `AeroNote` icon.
+/// Returns embedded official Google Material Symbols Rounded SVG bytes for every canonical
+/// `AeroNote` icon (including `FILL=1` active variants).
 #[must_use]
-pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
+pub const fn material_icon_bytes(name: &str) -> Option<&'static [u8]> {
     Some(match name.as_bytes() {
         b"archive" => include_bytes!("../assets/icons/archive.svg"),
         b"arrow" => include_bytes!("../assets/icons/arrow.svg"),
@@ -199,6 +211,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"finger" => include_bytes!("../assets/icons/finger.svg"),
         b"folder" => include_bytes!("../assets/icons/folder.svg"),
         b"grid" => include_bytes!("../assets/icons/grid.svg"),
+        b"grid-filled" => include_bytes!("../assets/icons/grid-filled.svg"),
         b"heading" => include_bytes!("../assets/icons/heading.svg"),
         b"image" => include_bytes!("../assets/icons/image.svg"),
         b"info" => include_bytes!("../assets/icons/info.svg"),
@@ -207,7 +220,9 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"list" => include_bytes!("../assets/icons/list.svg"),
         b"list-ordered" => include_bytes!("../assets/icons/list-ordered.svg"),
         b"lock" => include_bytes!("../assets/icons/lock.svg"),
+        b"lock-filled" => include_bytes!("../assets/icons/lock-filled.svg"),
         b"mcp" => include_bytes!("../assets/icons/mcp.svg"),
+        b"mcp-filled" => include_bytes!("../assets/icons/mcp-filled.svg"),
         b"md" => include_bytes!("../assets/icons/md.svg"),
         b"minus" => include_bytes!("../assets/icons/minus.svg"),
         b"monitor" => include_bytes!("../assets/icons/monitor.svg"),
@@ -217,6 +232,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"pencil" => include_bytes!("../assets/icons/pencil.svg"),
         b"phone" => include_bytes!("../assets/icons/phone.svg"),
         b"pin" => include_bytes!("../assets/icons/pin.svg"),
+        b"pin-filled" => include_bytes!("../assets/icons/pin-filled.svg"),
         b"plus" => include_bytes!("../assets/icons/plus.svg"),
         b"previous" => include_bytes!("../assets/icons/previous.svg"),
         b"qr" => include_bytes!("../assets/icons/qr.svg"),
@@ -228,6 +244,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"select" => include_bytes!("../assets/icons/select.svg"),
         b"server" => include_bytes!("../assets/icons/server.svg"),
         b"settings" => include_bytes!("../assets/icons/settings.svg"),
+        b"settings-filled" => include_bytes!("../assets/icons/settings-filled.svg"),
         b"shield" => include_bytes!("../assets/icons/shield.svg"),
         b"strike" => include_bytes!("../assets/icons/strike.svg"),
         b"sun" => include_bytes!("../assets/icons/sun.svg"),
@@ -238,6 +255,7 @@ pub const fn lucide_icon_bytes(name: &str) -> Option<&'static [u8]> {
         b"trash" => include_bytes!("../assets/icons/trash.svg"),
         b"tray" => include_bytes!("../assets/icons/tray.svg"),
         b"unlock" => include_bytes!("../assets/icons/unlock.svg"),
+        b"unlock-filled" => include_bytes!("../assets/icons/unlock-filled.svg"),
         b"up" => include_bytes!("../assets/icons/up.svg"),
         b"warning" => include_bytes!("../assets/icons/warning.svg"),
         b"wifi" => include_bytes!("../assets/icons/wifi.svg"),

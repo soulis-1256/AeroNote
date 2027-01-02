@@ -1,16 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="1.75"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M15 3h6v6" />
-  <path d="m21 3-7 7" />
-  <path d="m3 21 7-7" />
-  <path d="M9 21H3v-6" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 960 960"><path fill="currentColor" transform="translate(0 960) scale(1 -1)" d="M160 120Q143 120 131.5 131.5Q120 143 120 160L120 400Q120 417 131.5 428.5Q143 440 160 440Q177 440 188.5 428.5Q200 417 200 400L200 256L704 760L560 760Q543 760 531.5 771.5Q520 783 520 800Q520 817 531.5 828.5Q543 840 560 840L800 840Q817 840 828.5 828.5Q840 817 840 800L840 560Q840 543 828.5 531.5Q817 520 800 520Q783 520 771.5 531.5Q760 543 760 560L760 704L256 200L400 200Q417 200 428.5 188.5Q440 177 440 160Q440 143 428.5 131.5Q417 120 400 120L160 120Z"/></svg>

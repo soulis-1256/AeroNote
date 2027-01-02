@@ -400,8 +400,25 @@ mod tests {
         let all = OrbitAssets.list("icons").expect("list icons");
         assert!(all.len() >= 55);
         for name in [
-            "grid", "lock", "unlock", "wifi", "mcp", "settings", "expand", "collapse", "minus",
-            "plus", "pin", "trash", "down",
+            "grid",
+            "grid-filled",
+            "lock",
+            "lock-filled",
+            "unlock",
+            "unlock-filled",
+            "wifi",
+            "mcp",
+            "mcp-filled",
+            "settings",
+            "settings-filled",
+            "expand",
+            "collapse",
+            "minus",
+            "plus",
+            "pin",
+            "pin-filled",
+            "trash",
+            "down",
         ] {
             let path = format!("icons/{name}.svg");
             let bytes = OrbitAssets
@@ -418,7 +435,7 @@ mod tests {
                 .expect("padded icon present");
             let padded_svg = std::str::from_utf8(&padded_bytes).expect("utf8");
             assert!(
-                padded_svg.contains(r#"viewBox="-18 -18 60 60""#),
+                padded_svg.contains(r#"viewBox="-720 -720 2400 2400""#),
                 "missing expanded viewBox in {padded_path}"
             );
         }

@@ -600,10 +600,10 @@ impl ExpandedView {
         );
 
         let destinations = [
-            (NavDestination::Notes, "grid"),
-            (NavDestination::Sync, "sync"),
-            (NavDestination::Mcp, "mcp"),
-            (NavDestination::Settings, "settings"),
+            (NavDestination::Notes, "grid", "grid-filled"),
+            (NavDestination::Sync, "sync", "sync"),
+            (NavDestination::Mcp, "mcp", "mcp-filled"),
+            (NavDestination::Settings, "settings", "settings-filled"),
         ];
 
         let mut nav_col = div()
@@ -633,8 +633,9 @@ impl ExpandedView {
                 s.peers.clone(),
             )
         };
-        for (idx, (dest, icon_name)) in destinations.into_iter().enumerate() {
+        for (idx, (dest, idle_icon, active_icon)) in destinations.into_iter().enumerate() {
             let active = nav == dest;
+            let icon_name = if active { active_icon } else { idle_icon };
             let store_nav = self.store.clone();
             let tip_label: SharedString = match dest {
                 NavDestination::Notes => SharedString::from("Notes"),
@@ -722,7 +723,11 @@ impl ExpandedView {
         } else {
             "Unlock private notes"
         };
-        let lock_icon = if vault_unlocked { "unlock" } else { "lock" };
+        let lock_icon = if vault_unlocked {
+            "unlock-filled"
+        } else {
+            "lock"
+        };
         let vault_btn = ExpressiveVaultButton {
             id: "rail-vault-toggle".into(),
             vertical: true,
@@ -1358,10 +1363,10 @@ impl ExpandedView {
                             el.child(orbit_icon("mcp", 13.0, meta_ink))
                         })
                         .when(show_pin_badge, |el| {
-                            el.child(orbit_icon("pin", 12.0, meta_ink))
+                            el.child(orbit_icon("pin-filled", 12.0, meta_ink))
                         })
                         .when(note.kind.is_private(), |el| {
-                            el.child(orbit_icon("lock", 11.5, meta_ink))
+                            el.child(orbit_icon("lock-filled", 11.5, meta_ink))
                         })
                         .child(format_relative_time(note.updated_at)),
                 );
@@ -1563,7 +1568,7 @@ impl ExpandedView {
             .when(!is_done, |el| {
                 el.child(ExpressiveIconToggle {
                     id: "insp-pin".into(),
-                    icon_name: "pin",
+                    icon_name: if is_pinned { "pin-filled" } else { "pin" },
                     tooltip: Some(SharedString::from(if is_pinned {
                         "Unpin note"
                     } else {
@@ -1804,7 +1809,7 @@ impl ExpandedView {
                         .flex_row()
                         .items_center()
                         .gap(px(5.0))
-                        .child(orbit_icon("lock", 12.0, theme.accent))
+                        .child(orbit_icon("lock-filled", 12.0, theme.accent))
                         .child("Private note"),
                 )
             })

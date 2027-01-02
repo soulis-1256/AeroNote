@@ -241,9 +241,9 @@ fn render_vault_gate_body(
 
     // Latch the hero padlock open as soon as all 4 digits are entered when unlocking.
     let badge_icon = if mode == VaultGateMode::UnlockOrSetup && initialized && can_submit {
-        "unlock"
+        "unlock-filled"
     } else {
-        "lock"
+        "lock-filled"
     };
     let badge_select = theme.select;
     let badge_ready_bg = mix_hsla(theme.select, theme.accent, 0.16);
@@ -1680,7 +1680,7 @@ pub fn render_settings_panel(
         setting_row_toggle(
             "set-row-blur",
             Some("eye"),
-            "Hide when clicking outside",
+            "Hide compact window when clicking outside",
             "Automatically close the compact window when it loses focus.",
             orbit_switch("set-blur-sw", hide_on_blur, theme, move |_, _, cx| {
                 store_blur.update(cx, AppStore::toggle_hide_on_blur);
@@ -2211,7 +2211,7 @@ pub fn render_active_dialog(
                 primary_group.push(menu_item(
                     "card-ctx-toggle-pin",
                     if is_pinned { "Unpin note" } else { "Pin note" },
-                    "pin",
+                    if is_pinned { "pin-filled" } else { "pin" },
                     None,
                     if is_pinned {
                         theme.pin_accent

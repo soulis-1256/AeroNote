@@ -133,9 +133,9 @@ fn icon_motion_parts(icon_name: &str, hover: f32, active: f32) -> (f32, f32, f32
         // Plus spins a crisp quarter-turn into symmetry on hover.
         "plus" => (1.0 + 0.08 * h, std::f32::consts::FRAC_PI_2 * h, 0.0, 0.0),
         // Settings gear turns smoothly on hover and locks turned when selected.
-        "settings" => (1.0 + 0.05 * h, 0.56 * h + 0.78 * s, 0.0, 0.0),
+        "settings" | "settings-filled" => (1.0 + 0.05 * h, 0.56 * h + 0.78 * s, 0.0, 0.0),
         // Pushpin tilts into a pinned angle when selected, with a gentle hover lean.
-        "pin" => (
+        "pin" | "pin-filled" => (
             1.0 + 0.07 * h,
             -0.56 * s - 0.18 * h * (1.0 - s),
             0.0,
@@ -163,17 +163,19 @@ fn icon_motion_parts(icon_name: &str, hover: f32, active: f32) -> (f32, f32, f32
         // Sun turns warmly; moon rocks softly; lock/unlock give a latch lean.
         "sun" => (1.0 + 0.08 * h, 0.45 * h, 0.0, 0.0),
         "moon" => (1.0 + 0.08 * h, -0.26 * h, 0.0, 0.0),
-        "lock" | "unlock" => (1.0 + 0.08 * h, -0.14 * h, 0.0, 0.0),
-        // AI sparkle and search glass get a subtle tilt + pop.
-        "mcp" => (1.0 + 0.09 * h + 0.04 * s, -0.14 * h, 0.0, 0.0),
+        "lock" | "lock-filled" | "unlock" | "unlock-filled" => {
+            (1.0 + 0.08 * h, -0.14 * h, 0.0, 0.0)
+        }
+        // AI assistant and search glass get a subtle tilt + pop.
+        "mcp" | "mcp-filled" => (1.0 + 0.09 * h + 0.04 * s, -0.14 * h, 0.0, 0.0),
         "search" => (1.0 + 0.08 * s + 0.05 * h, -0.16 * s - 0.10 * h, 0.0, 0.0),
         // Formatting & utility icons get a crisp micro-pop.
         _ => (1.0 + 0.08 * h + 0.04 * s, 0.0, 0.0, 0.0),
     }
 }
 
-/// Canvas expansion factor matching `icons-padded/{name}.svg` (`viewBox="-18 -18 60 60"` over
-/// the canonical `24×24` Lucide artwork = `2.5×`).
+/// Canvas expansion factor matching `icons-padded/{name}.svg` (`viewBox="-720 -720 2400 2400"`
+/// over the canonical `960×960` Material Symbols em square = `2.5×`).
 pub(super) const PADDED_ICON_SCALE: f32 = 60.0 / 24.0;
 
 /// Wraps a GPU-transformed `icons-padded/{name}.svg` inside a clipped `size_px + 4px` frame
@@ -261,7 +263,8 @@ pub(super) fn orbit_icon_motion(
         let spin = match name {
             "sun" | "moon" => -0.85 * inv,
             "restore" => 0.55 * inv,
-            "lock" | "unlock" | "check" => -0.35 * inv,
+            "lock" | "lock-filled" | "unlock" | "unlock-filled" | "check" => -0.35 * inv,
+            "settings" | "settings-filled" | "pin" | "pin-filled" | "grid" | "grid-filled" => 0.0,
             _ => -0.22 * inv,
         };
         sc *= 0.80 + 0.20 * swap_t;

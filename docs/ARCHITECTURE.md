@@ -86,7 +86,7 @@ Both windows share a single `Entity<AppStore>`. `NotesActivity` tracks whether t
 
 - **Compact Tray Popover (`396 × 550 px`):** Anchored beside the system tray (`gpui-tray` via StatusNotifierItem on Linux, `Shell_NotifyIconW` on Windows). The system tray icon dynamically tints from `theme.accent` on Dark/Light and Dux Matugen updates.
 - **Expanded Window (`1080 × 700 px`, resizable):** Pinned left navigation rail (`74 px`), pinned top horizontal Notes Shelf (`.overflow_x_scroll()` viewport with smooth wheel/trackpad momentum and a slim horizontal scrollbar on overflow), pinned left Inspector column, and body-only vertical Markdown scrolling.
-- **Unified Card Anatomy:** Compact, Expanded, and Android cards all align titles flush left, place the Lucide `bot-message-square` AI-edited icon + pin/lock + relative time in the top-right meta cluster, and render `#tag` chips (left) + checklist `done/total` counter (right) along the bottom row.
+- **Unified Card Anatomy:** Compact, Expanded, and Android cards all align titles flush left, place the Material Symbols `smart_toy` AI-edited icon + pin/lock + relative time in the top-right meta cluster, and render `#tag` chips (left) + checklist `done/total` counter (right) along the bottom row.
 - **Dux Matugen Sync (Linux):** Polls `$XDG_CACHE_HOME/dms/dms-colors.json` at 1 Hz to tint chrome, buttons, and the tray icon while preserving dynamic OKLCH note card colors. While active, the manual Dark/Light toggle is disabled with an explanatory hover tooltip.
 
 ### Android App

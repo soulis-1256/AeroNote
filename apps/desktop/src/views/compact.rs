@@ -778,7 +778,11 @@ impl CompactView {
                 } else {
                     "Unlock private notes"
                 });
-                let lock_icon = if vault_unlocked { "unlock" } else { "lock" };
+                let lock_icon = if vault_unlocked {
+                    "unlock-filled"
+                } else {
+                    "lock"
+                };
                 el.child(ExpressiveVaultButton {
                     id: "compact-nav-vault".into(),
                     vertical: false,
@@ -1079,7 +1083,7 @@ impl CompactView {
                 let hdr = div()
                     .w_full()
                     .opacity(hdr_opacity)
-                    .child(group_header("pin", "Pinned", theme))
+                    .child(group_header("pin-filled", "Pinned", theme))
                     .into_any_element();
                 list_content = list_content.child(self.flip.wrap(hdr_key, FlipAxis::Vertical, hdr));
                 for note in pinned {
@@ -1366,7 +1370,7 @@ impl CompactView {
                                 el.child(orbit_icon("mcp", 13.0, meta_ink))
                             })
                             .when(note.kind.is_private(), |el| {
-                                el.child(orbit_icon("lock", 11.5, meta_ink))
+                                el.child(orbit_icon("lock-filled", 11.5, meta_ink))
                             })
                             .child(format_relative_time(note.updated_at)),
                     ),
@@ -2138,7 +2142,7 @@ impl Render for CompactView {
 }
 
 fn group_header(icon_name: &str, label: &str, theme: &OrbitTheme) -> AnyElement {
-    let color = if icon_name == "pin" {
+    let color = if matches!(icon_name, "pin" | "pin-filled") {
         theme.pin_accent
     } else {
         theme.accent

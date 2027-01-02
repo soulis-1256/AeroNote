@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Hyprland expanded-window pinning setting:** Added **Settings → Window & Tray → Pin expanded window across workspaces** on Hyprland (default off; Compact stays pinned across workspaces), updating both the live window and the managed Hyprland rule immediately.
 
 ### Changed
+- **Material Symbols Rounded desktop iconography:** Replaced Desktop's Lucide icon set with official Google Material Symbols Rounded SVGs (exported via `gpui-material-symbols`), adding filled (`FILL=1`) active variants for navigation tabs, pinned indicators, and Private Vault lock states to unify Desktop and Android under Material 3 Expressive.
 - **Desktop hide-to-tray icon:** Replaced the window-bar `X` icon with a `-` (hide) icon across Desktop Compact and Expanded headers to reflect hiding to the system tray instead of quitting.
 - **Private Vault action labels:** Primary collection actions and empty-archive confirmations now read **New private note** and **Empty private archive** while inside Private Notes across Desktop and Android.
 - **Material 3 Expressive Desktop Settings:** Upgraded Settings and AI Assistant permission rows with tonal squircle icon badges, full-row hover/click interaction across toggles and pickers, and whole-row action tiles for Notes folder, Search index, Trash (with live item count), and PIN management.

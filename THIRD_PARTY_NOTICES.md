@@ -20,11 +20,11 @@ fonts, and icon assets under the terms below.
   - Copyright: Copyright 2020 The Space Grotesk Project Authors
   - License: SIL Open Font License 1.1 (`OFL-1.1`, full text in `apps/desktop/assets/fonts/OFL.txt`)
 
-## UI Iconography (`ISC`)
+## UI Iconography (`Apache-2.0`)
 
-- **Lucide Icons** (<https://lucide.dev>, `apps/desktop/assets/icons/*.svg`)
-  - Copyright: Lucide Contributors
-  - License: ISC License (full text in `apps/desktop/assets/icons/LICENSE-LUCIDE`)
+- **Google Material Symbols Rounded** (<https://fonts.google.com/icons>, `apps/desktop/assets/icons/*.svg`, exported via `gpui-material-symbols`)
+  - Copyright: Google LLC
+  - License: Apache License 2.0 (full text in `apps/desktop/assets/icons/LICENSE-MATERIAL-SYMBOLS`)
 
 ## Core Open-Source Libraries
 
