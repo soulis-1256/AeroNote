@@ -1285,6 +1285,7 @@ pub fn render_settings_panel(
     let is_dark = state.is_dark();
     let vault_path = state.engine.vault_path().display().to_string();
     let hide_on_blur = state.settings.hide_on_blur;
+    let pin_expanded_window = state.settings.pin_expanded_window;
     let start_on_startup = state.settings.start_on_startup;
     let auto_lock = state.settings.auto_lock_minutes;
     let auto_sync = state.settings.auto_sync_wifi;
@@ -1294,6 +1295,7 @@ pub fn render_settings_panel(
     let store_open_dir = store.clone();
     let store_rebuild = store.clone();
     let store_blur = store.clone();
+    let store_pin_expanded = store.clone();
     let store_startup = store.clone();
     let store_pin = store.clone();
     let store_sync = store.clone();
@@ -1550,42 +1552,56 @@ pub fn render_settings_panel(
         theme,
     );
 
-    let window_tray = settings_group(
-        vec![
-            setting_row_responsive(
-                Some("monitor"),
-                "Default window",
-                "Choose how AeroNote opens from the launcher or system tray.",
-                window_mode_group,
-                compact,
+    let mut window_tray_rows = vec![
+        setting_row_responsive(
+            Some("monitor"),
+            "Default window",
+            "Choose how AeroNote opens from the launcher or system tray.",
+            window_mode_group,
+            compact,
+            theme,
+        ),
+        setting_row(
+            Some("arrow"),
+            "Launch at login",
+            "Start AeroNote in the system tray when you log in.",
+            orbit_switch(
+                "set-startup-sw",
+                start_on_startup,
                 theme,
+                move |_, _, cx| {
+                    store_startup.update(cx, AppStore::toggle_start_on_startup);
+                },
             ),
-            setting_row(
-                Some("arrow"),
-                "Launch at login",
-                "Start AeroNote in the system tray when you log in.",
-                orbit_switch(
-                    "set-startup-sw",
-                    start_on_startup,
-                    theme,
-                    move |_, _, cx| {
-                        store_startup.update(cx, AppStore::toggle_start_on_startup);
-                    },
-                ),
+            theme,
+        ),
+        setting_row(
+            Some("eye"),
+            "Hide when clicking outside",
+            "Automatically close the compact window when it loses focus.",
+            orbit_switch("set-blur-sw", hide_on_blur, theme, move |_, _, cx| {
+                store_blur.update(cx, AppStore::toggle_hide_on_blur);
+            }),
+            theme,
+        ),
+    ];
+    if crate::hyprland::is_hyprland() {
+        window_tray_rows.push(setting_row(
+            Some("pin"),
+            "Pin expanded window across workspaces",
+            "Keep the expanded window visible on every Hyprland workspace.",
+            orbit_switch(
+                "set-pin-expanded-sw",
+                pin_expanded_window,
                 theme,
+                move |_, _, cx| {
+                    store_pin_expanded.update(cx, AppStore::toggle_pin_expanded_window);
+                },
             ),
-            setting_row(
-                Some("eye"),
-                "Hide when clicking outside",
-                "Automatically close the compact window when it loses focus.",
-                orbit_switch("set-blur-sw", hide_on_blur, theme, move |_, _, cx| {
-                    store_blur.update(cx, AppStore::toggle_hide_on_blur);
-                }),
-                theme,
-            ),
-        ],
-        theme,
-    );
+            theme,
+        ));
+    }
+    let window_tray = settings_group(window_tray_rows, theme);
 
     let store_lock_picker = store.clone();
     let vault_sec = settings_group(

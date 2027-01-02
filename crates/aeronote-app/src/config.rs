@@ -223,6 +223,8 @@ pub struct AppSettings {
     pub theme_mode: ThemeMode,
     /// Hide compact popover on window blur unless pinned.
     pub hide_on_blur: bool,
+    /// Pin the Expanded window across all Hyprland workspaces (Compact is always pinned).
+    pub pin_expanded_window: bool,
     /// Launch `AeroNote` automatically in the system tray at login.
     pub start_on_startup: bool,
     /// Private Vault inactivity auto-lock duration in minutes (`1 | 5 | 10 | 15 | 30`).
@@ -262,6 +264,7 @@ impl Default for AppSettings {
             matugen: false,
             remote_addresses: std::collections::BTreeMap::new(),
             hide_on_blur: false,
+            pin_expanded_window: false,
             start_on_startup: false,
             auto_lock_minutes: 5,
             biometric_unlock: true,
@@ -490,6 +493,7 @@ mod tests {
     fn default_settings_keep_autostart_updates_and_mcp_writes_opt_in() {
         let defaults = AppSettings::default();
         assert!(!defaults.start_on_startup);
+        assert!(!defaults.pin_expanded_window);
         assert!(!defaults.check_for_updates);
         assert!(!defaults.mcp_allow_writes);
         assert!(!defaults.mcp_http_enabled);

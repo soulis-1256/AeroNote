@@ -1,16 +1,18 @@
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use aeronote_domain::NoteId;
 use gpui::prelude::FluentBuilder as _;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ContentMask, Corners,
-    DispatchPhase, Div, Element, ElementId, Entity, Focusable as _, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PathBuilder, Pixels, Point, RenderOnce, ScrollHandle, SharedString, SpringAnimation,
-    SpringConfig, SpringPlayback, SpringState, Stateful, StatefulInteractiveElement, Styled,
-    Window, canvas, div, fill, point, px, size,
+    DispatchPhase, Div, Element, ElementId, Entity, Focusable as _, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
+    ScrollHandle, SharedString, SpringAnimation, SpringConfig, SpringPlayback, SpringState,
+    Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px, size,
 };
 use gpui_component::input::{EditorState, Input, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
@@ -780,6 +782,356 @@ pub(super) fn install_editor_scrollbar(
     bridge
 }
 
+/// Axis along which a [`FlipLayout`] animates reordered/shifted items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FlipAxis {
+    Vertical,
+    Horizontal,
+}
+
+/// Stable identity key for a FLIP-animated list item or section header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum FlipKey {
+    Note(NoteId),
+    Section(u8),
+}
+
+const FLIP_SPRING: SpringConfig = SpringConfig::new(560.0, 47.33, 1.0);
+const FLIP_INSERT_SECS: f32 = 0.21;
+const FLIP_MAX_JUMP_PX: f32 = 560.0;
+
+#[derive(Debug, Clone, Copy)]
+struct FlipEntry {
+    last_pos: Option<f32>,
+    spring: SpringState,
+    last_step: Instant,
+    inserted_at: Option<Instant>,
+}
+
+impl FlipEntry {
+    fn existing(now: Instant) -> Self {
+        Self {
+            last_pos: None,
+            spring: SpringState::default(),
+            last_step: now,
+            inserted_at: None,
+        }
+    }
+
+    fn inserted(now: Instant) -> Self {
+        Self {
+            last_pos: None,
+            spring: SpringState::default(),
+            last_step: now,
+            inserted_at: Some(now),
+        }
+    }
+
+    fn insert_progress(&mut self, now: Instant, reduce_motion: bool) -> f32 {
+        let Some(started) = self.inserted_at else {
+            return 1.0;
+        };
+        if reduce_motion {
+            self.inserted_at = None;
+            return 1.0;
+        }
+        let raw = (now.saturating_duration_since(started).as_secs_f32() / FLIP_INSERT_SECS)
+            .clamp(0.0, 1.0);
+        if raw >= 1.0 {
+            self.inserted_at = None;
+            return 1.0;
+        }
+        1.0 - (1.0 - raw).powi(3)
+    }
+
+    fn step_reorder(&mut self, new_pos: f32, snap: bool, now: Instant) -> (f32, bool) {
+        if snap {
+            self.last_pos = Some(new_pos);
+            self.spring = SpringState::default();
+            self.last_step = now;
+            return (0.0, false);
+        }
+        if let Some(prev_pos) = self.last_pos {
+            let jump = prev_pos - new_pos;
+            if jump.abs() > 1.5 {
+                self.last_pos = Some(new_pos);
+                self.spring.position =
+                    (self.spring.position + jump).clamp(-FLIP_MAX_JUMP_PX, FLIP_MAX_JUMP_PX);
+                self.last_step = now;
+            }
+        } else {
+            self.last_pos = Some(new_pos);
+            self.last_step = now;
+            return (0.0, false);
+        }
+
+        if self.spring.position.abs() <= 0.25 && self.spring.velocity.abs() <= 1.0 {
+            self.spring = SpringState::default();
+            self.last_step = now;
+            return (0.0, false);
+        }
+
+        let dt = now
+            .saturating_duration_since(self.last_step)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
+        self.last_step = now;
+        let next = FLIP_SPRING.step(self.spring, 0.0, dt);
+        if next.position.abs() <= 0.25 && next.velocity.abs() <= 1.0 {
+            self.spring = SpringState::default();
+            (0.0, false)
+        } else {
+            self.spring = next;
+            (next.position, true)
+        }
+    }
+}
+
+#[derive(Default)]
+struct FlipTracker {
+    scope_key: u64,
+    layout_sig: i32,
+    seeded: bool,
+    snap_positions: bool,
+    items: HashMap<FlipKey, FlipEntry>,
+}
+
+impl FlipTracker {
+    fn prepare(
+        &mut self,
+        scope_key: u64,
+        layout_sig: i32,
+        active_keys: &[FlipKey],
+        reduce_motion: bool,
+        now: Instant,
+    ) {
+        if !self.seeded || self.scope_key != scope_key || reduce_motion {
+            self.scope_key = scope_key;
+            self.layout_sig = layout_sig;
+            self.seeded = true;
+            self.snap_positions = true;
+            self.items.clear();
+            for &key in active_keys {
+                self.items.insert(key, FlipEntry::existing(now));
+            }
+            return;
+        }
+
+        if self.layout_sig == layout_sig {
+            self.snap_positions = false;
+        } else {
+            self.layout_sig = layout_sig;
+            self.snap_positions = true;
+        }
+
+        let live: HashSet<FlipKey> = active_keys.iter().copied().collect();
+        self.items.retain(|k, _| live.contains(k));
+        for &key in active_keys {
+            self.items.entry(key).or_insert_with(|| {
+                if self.snap_positions {
+                    FlipEntry::existing(now)
+                } else {
+                    FlipEntry::inserted(now)
+                }
+            });
+        }
+    }
+}
+
+/// Same-frame FLIP layout animator for note lists and shelves.
+///
+/// Measures each item's unscrolled flexbox origin during GPUI's `prepaint` phase (cancelling
+/// scroll offsets automatically via `window.element_offset()`) and applies critically-damped
+/// spring inversion before child prepaint/paint so pin/unpin, archive, trash, and undo
+/// animate smoothly with zero 1-frame flash.
+#[derive(Clone, Default)]
+pub(super) struct FlipLayout(Rc<RefCell<FlipTracker>>);
+
+impl FlipLayout {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stable 64-bit GPUI element ID derived from a `NoteId`.
+    pub(super) fn note_key(id: NoteId) -> u64 {
+        let b = id.as_bytes();
+        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+            ^ u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]])
+    }
+
+    /// Deterministic scope hash isolating collections (vault, tab, search query, tag filter)
+    /// so switching collections resets positions without carrying animations across views.
+    pub(super) fn scope_key(in_vault: bool, tab: usize, search: &str, tag: Option<&str>) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |hash: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *hash ^= u64::from(b);
+                *hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(&mut h, &[u8::from(in_vault)]);
+        mix(&mut h, &(tab as u64).to_le_bytes());
+        mix(&mut h, search.as_bytes());
+        mix(&mut h, &[0xff]);
+        if let Some(t) = tag {
+            mix(&mut h, t.as_bytes());
+        }
+        h
+    }
+
+    pub(super) fn prepare(
+        &self,
+        scope_key: u64,
+        layout_sig: i32,
+        active_keys: &[FlipKey],
+        reduce_motion: bool,
+    ) {
+        self.0.borrow_mut().prepare(
+            scope_key,
+            layout_sig,
+            active_keys,
+            reduce_motion,
+            Instant::now(),
+        );
+    }
+
+    pub(super) fn insert_opacity(&self, key: FlipKey, window: &Window, reduce_motion: bool) -> f32 {
+        let now = Instant::now();
+        let mut tracker = self.0.borrow_mut();
+        let Some(entry) = tracker.items.get_mut(&key) else {
+            return 1.0;
+        };
+        let progress = entry.insert_progress(now, reduce_motion);
+        if progress < 1.0 {
+            window.request_animation_frame();
+        }
+        progress
+    }
+
+    pub(super) fn wrap(&self, key: FlipKey, axis: FlipAxis, child: AnyElement) -> AnyElement {
+        FlipItem {
+            tracker: self.0.clone(),
+            key,
+            axis,
+            child,
+        }
+        .into_any_element()
+    }
+}
+
+struct FlipItem {
+    tracker: Rc<RefCell<FlipTracker>>,
+    key: FlipKey,
+    axis: FlipAxis,
+    child: AnyElement,
+}
+
+impl Element for FlipItem {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let unscrolled = bounds.origin - window.element_offset();
+        let pos = match self.axis {
+            FlipAxis::Vertical => f32::from(unscrolled.y),
+            FlipAxis::Horizontal => f32::from(unscrolled.x),
+        };
+        let now = Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        let (reorder_offset, insert_slide, animating) = {
+            let mut tracker = self.tracker.borrow_mut();
+            let snap = tracker.snap_positions || reduce_motion;
+            let entry = tracker
+                .items
+                .entry(self.key)
+                .or_insert_with(|| FlipEntry::existing(now));
+            let (offset, moving) = entry.step_reorder(pos, snap, now);
+            let insert_t = entry.insert_progress(now, reduce_motion);
+            let slide = if insert_t < 1.0 {
+                12.0 * (1.0 - insert_t)
+            } else {
+                0.0
+            };
+            (offset, slide, moving || insert_t < 1.0)
+        };
+        if animating {
+            window.request_animation_frame();
+        }
+        let shift = match self.axis {
+            FlipAxis::Vertical => point(px(0.0), px(reorder_offset + insert_slide)),
+            FlipAxis::Horizontal => point(px(reorder_offset), px(insert_slide)),
+        };
+        window.with_element_offset(shift, |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// Shared spring destination for horizontal shelf paging buttons (`<` / `>`) and wheel ticks.
+#[derive(Clone, Default)]
+pub(super) struct HorizontalPager(Rc<Cell<Option<Pixels>>>);
+
+impl HorizontalPager {
+    pub(super) fn page_by(&self, handle: &ScrollHandle, delta: Pixels, cx: &App) {
+        let max_x = handle.max_offset().x.max(px(0.0));
+        if max_x <= px(0.5) {
+            self.0.set(None);
+            return;
+        }
+        let min_x = -max_x;
+        let current = handle.offset().x.clamp(min_x, px(0.0));
+        let base = self.0.get().unwrap_or(current).clamp(min_x, px(0.0));
+        let next = (base + delta).clamp(min_x, px(0.0));
+        if cx.reduce_motion() {
+            self.0.set(None);
+            let mut off = handle.offset();
+            off.x = next;
+            handle.set_offset(off);
+        } else {
+            self.0.set(Some(next));
+        }
+    }
+}
+
 /// Keep horizontal shelf wheel momentum local to the viewport without re-rendering
 /// the Expanded editor. Converts both horizontal and vertical wheel/trackpad input
 /// into horizontal scrolling, while yielding immediately to direct scrollbar drags.
@@ -787,13 +1139,19 @@ pub(super) fn install_editor_scrollbar(
 pub(super) struct SmoothHorizontalScroll {
     pane: Stateful<Div>,
     handle: ScrollHandle,
+    pager: Option<HorizontalPager>,
 }
 
 impl SmoothHorizontalScroll {
-    pub(super) fn retained(pane: Stateful<Div>, handle: &ScrollHandle) -> Self {
+    pub(super) fn retained_with_pager(
+        pane: Stateful<Div>,
+        handle: &ScrollHandle,
+        pager: &HorizontalPager,
+    ) -> Self {
         Self {
             pane,
             handle: handle.clone(),
+            pager: Some(pager.clone()),
         }
     }
 }
@@ -837,14 +1195,23 @@ impl ScrollbarHandle for HorizontalScrollHandle {
 impl RenderOnce for SmoothHorizontalScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = Element::id(&self.pane).unwrap_or_else(|| ElementId::from("hscroll"));
-        let wheel = window.use_keyed_state(id, cx, |_, _| HorizontalWheel::default());
+        let external_target = self.pager.map(|p| p.0);
+        let wheel = window.use_keyed_state(id, cx, |_, _| HorizontalWheel {
+            target: external_target.clone().unwrap_or_default(),
+            last_applied_x: Rc::default(),
+        });
         let handle = self.handle;
         let max_x = handle.max_offset().x.max(px(0.0));
         let current_x = handle.offset().x.clamp(-max_x, px(0.0));
 
-        // If an external action (scrollbar drag, `<`/`>` button, middle-click auto-scroll,
-        // or `scroll_to_item`) moved the handle since our last frame, cancel any in-flight wheel spring.
+        // If an external action (scrollbar drag, middle-click auto-scroll, or `scroll_to_item`)
+        // moved the handle since our last frame, cancel any in-flight wheel/pager spring.
         let (target, last_applied_x, direct) = wheel.update(cx, |w, _| {
+            if let Some(ref ext) = external_target
+                && !Rc::ptr_eq(&w.target, ext)
+            {
+                w.target = ext.clone();
+            }
             if (current_x - w.last_applied_x.get()).abs() > px(0.5) {
                 w.target.set(None);
                 w.last_applied_x.set(current_x);
@@ -1581,5 +1948,63 @@ mod typing_tests {
             caret.advance(cursor(4.0, 900.0), scrolled, t0 + Duration::from_millis(64));
         assert!(!moving_far);
         assert_eq!(caret.points()[0].y, px(900.0));
+    }
+
+    #[test]
+    fn flip_tracker_springs_on_reorder_fades_insertions_and_resets_on_scope_or_resize() {
+        let t0 = Instant::now();
+        let mut tracker = FlipTracker::default();
+        let a = FlipKey::Note(NoteId::new_v7());
+        let b = FlipKey::Note(NoteId::new_v7());
+        let c = FlipKey::Note(NoteId::new_v7());
+
+        // Initial seed: no animation on first frame
+        tracker.prepare(1, 200, &[a, b], false, t0);
+        let (off_a, moving_a) = tracker
+            .items
+            .get_mut(&a)
+            .expect("a")
+            .step_reorder(0.0, true, t0);
+        let (off_b, moving_b) = tracker
+            .items
+            .get_mut(&b)
+            .expect("b")
+            .step_reorder(120.0, true, t0);
+        assert_eq!((off_a, moving_a, off_b, moving_b), (0.0, false, 0.0, false));
+
+        // Pin `b` to the top (swaps `a` and `b`) -> `b` starts inverted at +120px and springs to 0
+        let t1 = t0 + Duration::from_millis(16);
+        tracker.prepare(1, 200, &[b, a], false, t1);
+        let (off_b1, moving_b1) = tracker
+            .items
+            .get_mut(&b)
+            .expect("b")
+            .step_reorder(0.0, false, t1);
+        assert!(
+            moving_b1 && off_b1 > 80.0 && off_b1 <= 120.0,
+            "got {off_b1}"
+        );
+
+        // Undo inserts `c` -> starts with insert progress < 1.0
+        let t2 = t1 + Duration::from_millis(16);
+        tracker.prepare(1, 200, &[c, b, a], false, t2);
+        let p_c = tracker
+            .items
+            .get_mut(&c)
+            .expect("c")
+            .insert_progress(t2 + Duration::from_millis(50), false);
+        assert!(
+            p_c > 0.0 && p_c < 1.0,
+            "expected partial insert fade, got {p_c}"
+        );
+
+        // Layout width resize snaps without animating
+        tracker.prepare(1, 224, &[c, b, a], false, t2 + Duration::from_millis(60));
+        assert!(tracker.snap_positions);
+
+        // Switching scope clears prior entries and suppresses insertion animations
+        tracker.prepare(2, 224, &[a], false, t2 + Duration::from_millis(80));
+        assert!(tracker.snap_positions);
+        assert_eq!(tracker.items.len(), 1);
     }
 }

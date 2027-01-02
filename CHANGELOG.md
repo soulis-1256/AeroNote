@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Smooth list, shelf, and toast animations:** Desktop Compact note lists, Expanded shelf tiles, and Android pinned/recent section headers now animate smoothly when notes are pinned, unpinned, archived, trashed, restored via Undo, or reordered, and Expanded shelf pagination chevrons scroll smoothly instead of snapping.
+- **Hyprland expanded-window pinning setting:** Added **Settings → Window & Tray → Pin expanded window across workspaces** on Hyprland (default off; Compact stays pinned across workspaces), updating both the live window and the managed Hyprland rule immediately.
+
+### Changed
+- **Desktop hide-to-tray icon:** Replaced the window-bar `X` icon with a `-` (hide) icon across Desktop Compact and Expanded headers to reflect hiding to the system tray instead of quitting.
+
+### Fixed
+- **Offline delete & archive sync respawn:** Fixed offline note deletion, archiving, and Trash Undo so each note preserves its original identity and sync ancestor instead of respawning as a duplicate live note after reconnecting; genuine concurrent edit-vs-delete conflicts now follow latest-change-wins (with any overwritten offline edit still backed up in local Trash).
+- **Desktop toast hover pass-through & Edit toolbar overlap:** Desktop toast pills now block hover and click pass-through to controls underneath them and lift above the formatting toolbar in Expanded Edit mode.
+
 ## [0.5.0] - 2027-01-01
 
 Feature and polish release adding Undo for archive and Trash, Empty archive, unified Active/Archived tabs and grouped menus across Desktop and Android, a dedicated conflict resolver hardened against sync races, seamless desktop layout switching, and a collapsible session timeline for Recent AI activity.

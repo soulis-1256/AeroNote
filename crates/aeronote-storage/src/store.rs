@@ -765,7 +765,7 @@ impl VaultStorage {
             content_hash: deleted_hash.unwrap_or_default(),
             hlc,
             is_deleted: true,
-            base_snapshot: deleted_bytes.or(prev_base),
+            base_snapshot: prev_base.or(deleted_bytes),
         })?;
         if let Some(path) = live_path {
             self.move_to_trash(&path, &live_filename)?;
@@ -1127,7 +1127,7 @@ impl VaultStorage {
             content_hash: deleted_hash.unwrap_or_default(),
             hlc,
             is_deleted: true,
-            base_snapshot: deleted_bytes.or(prev_base),
+            base_snapshot: prev_base.or(deleted_bytes),
         })?;
         Ok(key)
     }
@@ -1380,7 +1380,7 @@ impl VaultStorage {
             content_hash: [0u8; 32],
             hlc,
             is_deleted: true,
-            base_snapshot: deleted_bytes.or(prev_base),
+            base_snapshot: prev_base.or(deleted_bytes),
         })?;
         Ok(key)
     }

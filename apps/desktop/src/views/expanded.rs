@@ -18,9 +18,10 @@ use crate::store::{
 use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
 use crate::views::motion::{
-    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, NoteCard,
-    OrbitHorizontalScrollbar, SearchBarColors, SmoothHorizontalScroll, SmoothScroll, Transition,
-    TypingMotion, install_editor_scrollbar, reveal,
+    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, FlipAxis, FlipKey,
+    FlipLayout, HorizontalPager, NoteCard, OrbitHorizontalScrollbar, SearchBarColors,
+    SmoothHorizontalScroll, SmoothScroll, Transition, TypingMotion, install_editor_scrollbar,
+    reveal,
 };
 use crate::views::panels::{
     render_active_dialog, render_mcp_panel, render_settings_panel, render_sync_panel,
@@ -65,6 +66,8 @@ pub struct ExpandedView {
     synced_dialog_open_nonce: u64,
     synced_dialog_close_nonce: u64,
     lock_expand: Transition,
+    flip: FlipLayout,
+    shelf_pager: HorizontalPager,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -235,6 +238,8 @@ impl ExpandedView {
             synced_dialog_open_nonce: dialog_open_nonce,
             synced_dialog_close_nonce: dialog_close_nonce,
             lock_expand: Transition::default(),
+            flip: FlipLayout::new(),
+            shelf_pager: HorizontalPager::default(),
             store,
             _subscriptions: subscriptions,
         }
@@ -879,6 +884,8 @@ impl ExpandedView {
         let store_clear_tag = self.store.clone();
         let scroll_prev = shelf_scroll.clone();
         let scroll_next = shelf_scroll.clone();
+        let pager_prev = self.shelf_pager.clone();
+        let pager_next = self.shelf_pager.clone();
 
         // Reserve space for both shelf arrows and the collection action. Filtering
         // can hide either while the user is typing, but must never resize search.
@@ -1097,10 +1104,8 @@ impl ExpandedView {
                                             window.prevent_default();
                                             cx.stop_propagation();
                                         })
-                                        .on_click(move |_, window, _| {
-                                            let mut off = scroll_prev.offset();
-                                            off.x = (off.x + px(page_step)).min(px(0.0));
-                                            scroll_prev.set_offset(off);
+                                        .on_click(move |_, window, cx| {
+                                            pager_prev.page_by(&scroll_prev, px(page_step), cx);
                                             window.refresh();
                                         })
                                 })
@@ -1128,11 +1133,8 @@ impl ExpandedView {
                                             window.prevent_default();
                                             cx.stop_propagation();
                                         })
-                                        .on_click(move |_, window, _| {
-                                            let max_x = scroll_next.max_offset().x.max(px(0.0));
-                                            let mut off = scroll_next.offset();
-                                            off.x = (off.x - px(page_step)).max(-max_x);
-                                            scroll_next.set_offset(off);
+                                        .on_click(move |_, window, cx| {
+                                            pager_next.page_by(&scroll_next, px(-page_step), cx);
                                             window.refresh();
                                         })
                                 })
@@ -1153,7 +1155,7 @@ impl ExpandedView {
             })
             .child(div().ml(px(2.0)).child(icon_btn_tip(
                 "expanded-close-btn",
-                "close",
+                "minus",
                 "Hide to tray",
                 34.0,
                 16.0,
@@ -1164,6 +1166,19 @@ impl ExpandedView {
                     WindowController::close_current(window, cx);
                 },
             )));
+
+        let reduce_motion = cx.reduce_motion();
+        let active_keys: Vec<FlipKey> = all_notes.iter().map(|n| FlipKey::Note(n.id)).collect();
+        let scope_key = FlipLayout::scope_key(
+            state.in_vault,
+            tab as usize,
+            &state.search_query,
+            active_tag.as_deref(),
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let tile_sig = tile_w.round() as i32;
+        self.flip
+            .prepare(scope_key, tile_sig, &active_keys, reduce_motion);
 
         let mut tiles_strip = div()
             .id(("expanded-shelf-tiles", tab as usize))
@@ -1183,8 +1198,10 @@ impl ExpandedView {
                 .child(header_row)
                 .into_any_element();
         }
-        for (idx, note) in all_notes.into_iter().enumerate() {
+        for note in all_notes {
             let note_id = note.id;
+            let flip_key = FlipKey::Note(note_id);
+            let tile_opacity = self.flip.insert_opacity(flip_key, window, reduce_motion);
             let is_current = if multi_mode {
                 bulk_selected.contains(&note_id)
             } else {
@@ -1388,10 +1405,11 @@ impl ExpandedView {
             });
 
             let tile = div()
-                .id(("expanded-tile", idx))
+                .id(("expanded-tile", FlipLayout::note_key(note_id)))
                 .w(px(tile_w))
                 .h_full()
                 .flex_none()
+                .opacity(tile_opacity)
                 .px(px(14.0))
                 .py(px(12.0))
                 .bg(tile_bg)
@@ -1433,8 +1451,9 @@ impl ExpandedView {
                         .when_some(preview_el, ParentElement::child),
                 )
                 .when_some(bottom_row, ParentElement::child)
-                .map(NoteCard);
-            tiles_strip = tiles_strip.child(tile);
+                .map(NoteCard)
+                .into_any_element();
+            tiles_strip = tiles_strip.child(self.flip.wrap(flip_key, FlipAxis::Horizontal, tile));
         }
 
         div()
@@ -1457,7 +1476,11 @@ impl ExpandedView {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(SmoothHorizontalScroll::retained(tiles_strip, shelf_scroll))
+                    .child(SmoothHorizontalScroll::retained_with_pager(
+                        tiles_strip,
+                        shelf_scroll,
+                        &self.shelf_pager,
+                    ))
                     .child(OrbitHorizontalScrollbar::new(
                         "expanded-shelf-scrollbar",
                         shelf_scroll,
@@ -2148,7 +2171,10 @@ impl ExpandedView {
             .flex_col()
             .when_some(edit_title_header, ParentElement::child)
             .child(reveal(
-                ("expanded-mode", mode as usize),
+                (
+                    "expanded-note-view",
+                    FlipLayout::note_key(note_id).rotate_left(4) ^ (mode as u64),
+                ),
                 body_viewport,
                 self.page_entrance,
             ))
@@ -2206,7 +2232,7 @@ impl ExpandedView {
                     )
                     .child(icon_btn_tip(
                         "expanded-panel-close-btn",
-                        "close",
+                        "minus",
                         "Hide to tray",
                         34.0,
                         16.0,
@@ -2339,10 +2365,7 @@ impl Render for ExpandedView {
                     .child(reveal(("expanded-page", nav as usize), workspace, playback)),
             )
             .children(render_resize_handles())
-            .when_some(
-                render_toast(&self.store, &theme, false, cx),
-                ParentElement::child,
-            )
+            .child(render_toast(&self.store, &theme, false, cx))
             .when_some(
                 render_active_dialog(
                     &self.store,

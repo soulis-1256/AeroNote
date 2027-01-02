@@ -282,76 +282,87 @@ fun NotesHomeScreen(
                     onToggleMulti = onToggleMulti,
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (state.notes.isEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            NotesEmptyState(
-                                hasFilter = hasFilter,
-                                searchQuery = state.searchQuery,
-                                activeTag = state.tagFilter,
-                                inArchive = state.tab == NoteTab.Archive,
-                                inVault = state.inVault,
-                                onClearFilters = onClearFilters,
-                                newButton = { newButton(Modifier) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    } else {
-                        // Animate edits within a list, never carry outgoing cards across tabs or vaults.
-                        key(listState) {
-                            LazyColumn(
-                                state = listState,
+                    AnimatedContent(
+                        targetState = state.notes.isEmpty(),
+                        transitionSpec = {
+                            fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                        },
+                        label = "notesListOrEmpty",
+                    ) { isEmpty ->
+                        if (isEmpty) {
+                            Column(
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                if (pinned.isNotEmpty()) {
-                                    item(key = "hdr-pinned") {
-                                        GroupSectionHeader(
-                                            icon = Icons.Outlined.PushPin,
-                                            label = "Pinned",
-                                            tint = if (state.androidPrefs.dynamicColor) colors.primary else orbit.warn,
-                                        )
+                                NotesEmptyState(
+                                    hasFilter = hasFilter,
+                                    searchQuery = state.searchQuery,
+                                    activeTag = state.tagFilter,
+                                    inArchive = state.tab == NoteTab.Archive,
+                                    inVault = state.inVault,
+                                    onClearFilters = onClearFilters,
+                                    newButton = { newButton(Modifier) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        } else {
+                            // Animate edits within a list, never carry outgoing cards across tabs or vaults.
+                            key(listState) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (pinned.isNotEmpty()) {
+                                        item(key = "hdr-pinned") {
+                                            GroupSectionHeader(
+                                                icon = Icons.Outlined.PushPin,
+                                                label = "Pinned",
+                                                tint = if (state.androidPrefs.dynamicColor) colors.primary else orbit.warn,
+                                                modifier = Modifier.animateItem(),
+                                            )
+                                        }
+                                        items(pinned, key = { it.id }) { note ->
+                                            OrbitNoteCard(
+                                                modifier = Modifier.animateItem(),
+                                                note = note,
+                                                tileBg = orbit.tileColor(note.colorIndex.toInt()),
+                                                multiMode = state.multiMode,
+                                                isSelected = note.id in state.bulkSelected,
+                                                onClick = {
+                                                    if (state.multiMode) onToggleBulkNote(note.id)
+                                                    else onOpenNote(note.id)
+                                                },
+                                                onLongClick = { onToggleBulkNote(note.id) },
+                                            )
+                                        }
                                     }
-                                    items(pinned, key = { it.id }) { note ->
-                                        OrbitNoteCard(
-                                            modifier = Modifier.animateItem(),
-                                            note = note,
-                                            tileBg = orbit.tileColor(note.colorIndex.toInt()),
-                                            multiMode = state.multiMode,
-                                            isSelected = note.id in state.bulkSelected,
-                                            onClick = {
-                                                if (state.multiMode) onToggleBulkNote(note.id)
-                                                else onOpenNote(note.id)
-                                            },
-                                            onLongClick = { onToggleBulkNote(note.id) },
-                                        )
-                                    }
-                                }
 
-                                if (others.isNotEmpty()) {
-                                    if (pinned.isNotEmpty()) item(key = "hdr-others") {
-                                        GroupSectionHeader(
-                                            icon = Icons.Outlined.Schedule,
-                                            label = "Recent",
-                                            modifier = Modifier.padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
-                                        )
-                                    }
-                                    items(others, key = { it.id }) { note ->
-                                        OrbitNoteCard(
-                                            modifier = Modifier.animateItem(),
-                                            note = note,
-                                            tileBg = orbit.tileColor(note.colorIndex.toInt()),
-                                            multiMode = state.multiMode,
-                                            isSelected = note.id in state.bulkSelected,
-                                            onClick = {
-                                                if (state.multiMode) onToggleBulkNote(note.id)
-                                                else onOpenNote(note.id)
-                                            },
-                                            onLongClick = { onToggleBulkNote(note.id) },
-                                        )
+                                    if (others.isNotEmpty()) {
+                                        if (pinned.isNotEmpty()) item(key = "hdr-others") {
+                                            GroupSectionHeader(
+                                                icon = Icons.Outlined.Schedule,
+                                                label = "Recent",
+                                                modifier = Modifier
+                                                    .animateItem()
+                                                    .padding(top = if (pinned.isNotEmpty()) 6.dp else 0.dp),
+                                            )
+                                        }
+                                        items(others, key = { it.id }) { note ->
+                                            OrbitNoteCard(
+                                                modifier = Modifier.animateItem(),
+                                                note = note,
+                                                tileBg = orbit.tileColor(note.colorIndex.toInt()),
+                                                multiMode = state.multiMode,
+                                                isSelected = note.id in state.bulkSelected,
+                                                onClick = {
+                                                    if (state.multiMode) onToggleBulkNote(note.id)
+                                                    else onOpenNote(note.id)
+                                                },
+                                                onLongClick = { onToggleBulkNote(note.id) },
+                                            )
+                                        }
                                     }
                                 }
                             }

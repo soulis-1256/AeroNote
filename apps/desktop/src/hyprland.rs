@@ -16,6 +16,8 @@ use std::path::PathBuf;
 use std::process::Command;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(any(target_os = "linux", test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
@@ -34,6 +36,22 @@ pub const EXPANDED_APP_ID: &str = "aeronote-expanded";
 const EDGE_GAP: i32 = 10;
 #[cfg(any(target_os = "linux", test))]
 const BAR_BAND: i32 = 56;
+
+#[cfg(any(target_os = "linux", test))]
+static EXPANDED_PINNED: AtomicBool = AtomicBool::new(false);
+
+/// Records whether the Expanded window should be pinned across Hyprland workspaces.
+pub fn set_expanded_pinned_preference(pinned: bool) {
+    #[cfg(any(target_os = "linux", test))]
+    EXPANDED_PINNED.store(pinned, Ordering::Relaxed);
+    #[cfg(not(any(target_os = "linux", test)))]
+    let _ = pinned;
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_expanded_pinned() -> bool {
+    EXPANDED_PINNED.load(Ordering::Relaxed)
+}
 
 /// Returns `true` when running inside a Hyprland Wayland session.
 #[must_use]
@@ -292,6 +310,14 @@ fn compute_placement_from_data(
 #[cfg(any(target_os = "linux", test))]
 #[must_use]
 pub fn build_window_rules_lua(popover_pos: Option<(i32, i32)>) -> String {
+    build_window_rules_lua_with_expanded_pin(popover_pos, is_expanded_pinned())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_window_rules_lua_with_expanded_pin(
+    popover_pos: Option<(i32, i32)>,
+    pin_expanded: bool,
+) -> String {
     let pop_w = compact_w_i32();
     let pop_h = compact_h_i32();
     let exp_w = expanded_w_i32();
@@ -300,6 +326,7 @@ pub fn build_window_rules_lua(popover_pos: Option<(i32, i32)>) -> String {
         Some((x, y)) => format!(", move = \"{x} {y}\""),
         None => String::new(),
     };
+    let exp_pin_field = if pin_expanded { "pin = true, " } else { "" };
 
     format!(
         "local pop = {{ \
@@ -320,6 +347,7 @@ pub fn build_window_rules_lua(popover_pos: Option<(i32, i32)>) -> String {
             name = \"aeronote-expanded-rule\", \
             match = {{ class = \"^({EXPANDED_APP_ID})$\" }}, \
             float = true, \
+            {exp_pin_field}\
             center = true, \
             border_size = 0, \
             rounding = 23, \
@@ -462,13 +490,55 @@ pub fn snap_popover_window_async(pos: (i32, i32), tokio: &tokio::runtime::Handle
     }
 }
 
-/// Ensures a freshly mapped `aeronote-expanded` window receives `+nobar` and focus on Hyprland.
+/// Updates the Hyprland expanded-window pin rule and immediately applies the pin state
+/// to any currently open `aeronote-expanded` window belonging to this process.
+pub fn apply_expanded_pinned_async(pinned: bool, tokio: &tokio::runtime::Handle) {
+    set_expanded_pinned_preference(pinned);
+    #[cfg(target_os = "linux")]
+    {
+        if !is_hyprland() {
+            return;
+        }
+        tokio.spawn_blocking(move || {
+            install_window_rules(None);
+            let my_pid = std::process::id();
+            let desired = if pinned { "true" } else { "false" };
+            if let Some(clients) = query_hyprctl_json::<Vec<HyprClient>>("clients") {
+                for win in clients
+                    .into_iter()
+                    .filter(|c| c.pid == my_pid && c.mapped && c.class == EXPANDED_APP_ID)
+                {
+                    let lua = format!(
+                        "local w = hl.get_window(\"address:{}\") \
+                         if w and w.floating and (not not w.pinned) ~= {desired} then \
+                           pcall(function() hl.dispatch(hl.dsp.window.pin({{ window = w }})) end) \
+                         end",
+                        win.address
+                    );
+                    eval_hyprctl_lua(&lua);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tokio;
+    }
+}
+
+/// Ensures a freshly mapped `aeronote-expanded` window receives `+nobar`, configured pin state,
+/// and focus on Hyprland.
 pub fn ensure_expanded_window_async(tokio: &tokio::runtime::Handle) {
     #[cfg(target_os = "linux")]
     {
         if !is_hyprland() {
             return;
         }
+        let desired = if is_expanded_pinned() {
+            "true"
+        } else {
+            "false"
+        };
         tokio.spawn_blocking(move || {
             let my_pid = std::process::id();
             for _ in 0..35 {
@@ -492,6 +562,9 @@ pub fn ensure_expanded_window_async(tokio: &tokio::runtime::Handle) {
                         "local w = hl.get_window(\"address:{}\") \
                          if w then \
                            {tag_prefix}\
+                           if w.floating and (not not w.pinned) ~= {desired} then \
+                             pcall(function() hl.dispatch(hl.dsp.window.pin({{ window = w }})) end) \
+                           end \
                            pcall(function() hl.dispatch(hl.dsp.focus({{ window = w }})) end) \
                          end",
                         win.address
@@ -690,12 +763,20 @@ mod tests {
 
     #[test]
     fn lua_window_rules_cover_popover_and_expanded() {
-        let lua = build_window_rules_lua(Some((3202, 1259)));
-        assert!(lua.contains("aeronote-popover"));
-        assert!(lua.contains("aeronote-expanded"));
-        assert!(lua.contains("move = \"3202 1259\""));
-        assert!(lua.contains("hyprbars:no_bar"));
-        assert!(lua.contains("float = true"));
-        assert!(lua.contains("center = true"));
+        let lua_unpinned = build_window_rules_lua_with_expanded_pin(Some((3202, 1259)), false);
+        assert!(lua_unpinned.contains("aeronote-popover"));
+        assert!(lua_unpinned.contains("aeronote-expanded"));
+        assert!(lua_unpinned.contains("move = \"3202 1259\""));
+        assert!(lua_unpinned.contains("hyprbars:no_bar"));
+        assert!(lua_unpinned.contains("float = true"));
+        assert!(lua_unpinned.contains("center = true"));
+        let (tray_u, exp_u) = lua_unpinned.split_once("local exp =").expect("exp block");
+        assert!(tray_u.contains("pin = true"));
+        assert!(!exp_u.contains("pin = true"));
+
+        let lua_pinned = build_window_rules_lua_with_expanded_pin(None, true);
+        let (tray_p, exp_p) = lua_pinned.split_once("local exp =").expect("exp block");
+        assert!(tray_p.contains("pin = true"));
+        assert!(exp_p.contains("pin = true"));
     }
 }

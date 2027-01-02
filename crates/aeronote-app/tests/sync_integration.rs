@@ -287,7 +287,7 @@ async fn delete_by_app_or_external_editor_propagates_a_durable_tombstone() {
 }
 
 #[tokio::test]
-async fn relayed_deletes_remove_only_the_revision_the_deleting_device_saw() {
+async fn relayed_edit_vs_delete_enforces_latest_hlc_and_backs_up_overwritten_edit_in_trash() {
     let first = Pair::new().await;
     let second = Pair::new().await;
     let (writer, deleter) = (&first.desk, &first.phone);
@@ -296,32 +296,161 @@ async fn relayed_deletes_remove_only_the_revision_the_deleting_device_saw() {
     pair_devices(deleter, relay).await;
     pair_devices(relay, writer).await;
 
-    let edited = create(writer, "Edited", "old\n").id();
-    let unchanged = create(writer, "Unchanged", "discard\n").id();
+    let deleted_later = create(writer, "Deleted Later", "old\n").id();
+    let edited_later = create(writer, "Edited Later", "old\n").id();
     sync(writer, deleter).await;
+
+    // Case 1: Writer edits first, then deleter deletes at a strictly newer HLC -> delete wins
+    // on all peers under the same NoteId, while writer's overwritten edit is kept in writer Trash.
     writer
-        .update_note(edit(edited, "keep this edit\n"))
+        .update_note(edit(deleted_later, "older offline edit\n"))
         .expect("edit");
     sync(writer, backup).await;
-    let _ = deleter.receive_hlc(entry(writer, edited).hlc);
-    deleter.delete_note(edited).expect("delete old version");
-    deleter.delete_note(unchanged).expect("delete unchanged");
+    let _ = deleter.receive_hlc(entry(writer, deleted_later).hlc);
+    deleter.delete_note(deleted_later).expect("newer delete");
 
-    // The relay only ever holds tombstones; syncing with another peer doesn't mean
-    // the deleting device ever saw the writer's newer edit.
+    // Case 2: Deleter deletes first, then writer edits at a strictly newer HLC -> edit wins
+    // on all peers under the same NoteId (no duplicate UUIDv4 copies).
+    deleter.delete_note(edited_later).expect("older delete");
+    let _ = writer.receive_hlc(entry(deleter, edited_later).hlc);
+    writer
+        .update_note(edit(edited_later, "newer offline edit\n"))
+        .expect("newer edit");
+    sync(writer, backup).await;
+
     sync(deleter, relay).await;
     round(relay, writer).await;
     sync(writer, backup).await;
     sync(writer, deleter).await;
-    let recovered = writer.list_notes(&NoteFilter::default()).expect("notes");
-    assert_eq!(recovered.len(), 1);
+    sync(deleter, relay).await;
     for device in [writer, backup, relay, deleter] {
-        assert_deleted(device, edited);
-        assert_deleted(device, unchanged);
-        assert_only_note(device, recovered[0].id, "keep this edit\n");
+        assert_deleted(device, deleted_later);
+        assert_only_note(device, edited_later, "newer offline edit\n");
     }
+    assert!(
+        writer
+            .list_trash()
+            .expect("writer trash")
+            .iter()
+            .any(|t| t.title == "Deleted Later"),
+        "overwritten offline edit should be preserved in local Trash"
+    );
     first.stop().await;
     second.stop().await;
+}
+
+#[tokio::test]
+async fn offline_edit_pin_archive_delete_and_undo_preserve_note_id_without_respawning() {
+    use aeronote_app::NoteAction::{Archive, Trash};
+
+    let pair = Pair::new().await;
+    let (desk, phone) = (&pair.desk, &pair.phone);
+
+    // 1. Offline edit/pin/archive followed by delete must NOT respawn when phone reconnects.
+    let edited_then_deleted = create(desk, "Portfolio", "initial\n").id();
+    let archived_then_deleted = create(desk, "Old Plan", "done\n").id();
+    let pure_archived = create(desk, "Archive Me", "keep archived\n").id();
+    let delete_undo_archive = create(desk, "Undo Flow", "stay one note\n").id();
+    let delete_sync_then_undo = create(desk, "Synced Undo", "restore across peers\n").id();
+    sync(desk, phone).await;
+
+    // Phone is now offline (we simply don't sync until all desktop actions complete).
+    desk.update_note(edit(edited_then_deleted, "edited offline\n"))
+        .expect("offline edit");
+    desk.toggle_pin(edited_then_deleted).expect("offline pin");
+    desk.delete_note(edited_then_deleted)
+        .expect("offline delete after edit");
+
+    desk.toggle_done(archived_then_deleted)
+        .expect("offline archive");
+    desk.delete_note(archived_then_deleted)
+        .expect("offline delete after archive");
+
+    desk.toggle_done(pure_archived)
+        .expect("offline pure archive");
+
+    // Delete -> Undo -> Archive while phone is offline must keep the original NoteId.
+    desk.toggle_pin(delete_undo_archive).expect("pin");
+    let receipt = desk.apply_note_action(&[delete_undo_archive], Trash, false);
+    assert_eq!(desk.undo_note_action(&receipt), 1);
+    assert!(desk.get_note(delete_undo_archive).is_ok());
+    let _ = desk.apply_note_action(&[delete_undo_archive], Archive, false);
+
+    // Phone comes back online: test BOTH sync directions.
+    sync(phone, desk).await;
+    sync(desk, phone).await;
+
+    for device in [desk, phone] {
+        assert_deleted(device, edited_then_deleted);
+        assert_deleted(device, archived_then_deleted);
+        assert_eq!(device.list_conflicts().expect("no conflicts"), Vec::new());
+
+        let active = device
+            .list_notes(&NoteFilter {
+                done: Some(false),
+                ..NoteFilter::default()
+            })
+            .expect("active");
+        assert_eq!(
+            active.len(),
+            1,
+            "only the untouched note should remain active; nothing may respawn"
+        );
+        assert_eq!(active[0].id, delete_sync_then_undo);
+
+        let archived = device
+            .list_notes(&NoteFilter {
+                done: Some(true),
+                ..NoteFilter::default()
+            })
+            .expect("archived");
+        assert_eq!(archived.len(), 2);
+        let archived_ids: std::collections::HashSet<_> = archived.iter().map(|n| n.id).collect();
+        assert!(archived_ids.contains(&pure_archived));
+        assert!(archived_ids.contains(&delete_undo_archive));
+    }
+
+    // 2. Delete -> sync tombstone to phone -> Undo on desktop -> sync restores SAME NoteId on both!
+    let synced_trash = desk.apply_note_action(&[delete_sync_then_undo], Trash, false);
+    sync(desk, phone).await;
+    assert_deleted(phone, delete_sync_then_undo);
+    assert_eq!(desk.undo_note_action(&synced_trash), 1);
+    sync(phone, desk).await;
+    for device in [desk, phone] {
+        let live = device.get_note(delete_sync_then_undo).expect("restored");
+        assert_eq!(live.body, "restore across peers\n");
+    }
+
+    // 3. Stale `base_snapshot` is repaired on a NoOp sync so subsequent offline archive fast-forwards.
+    let mut stale = entry(desk, delete_sync_then_undo);
+    stale.base_snapshot = Some(b"stale ancestor bytes".to_vec());
+    desk.storage()
+        .upsert_sync_entry(&stale)
+        .expect("corrupt base");
+    sync(phone, desk).await;
+    let repaired = entry(desk, delete_sync_then_undo);
+    assert_eq!(
+        repaired
+            .base_snapshot
+            .as_deref()
+            .map(|b| *blake3::hash(b).as_bytes()),
+        Some(repaired.content_hash),
+        "NoOp sync must repair stale base_snapshot"
+    );
+    desk.toggle_done(delete_sync_then_undo)
+        .expect("archive after repair");
+    sync(desk, phone).await;
+    for device in [desk, phone] {
+        assert!(
+            device
+                .get_note(delete_sync_then_undo)
+                .expect("note")
+                .frontmatter
+                .done
+        );
+    }
+
+    pair.stop().await;
 }
 
 #[tokio::test]
@@ -1136,7 +1265,7 @@ fn archive_and_trash_undo_recheck_each_note() {
 
     let notes = engine.list_notes(&NoteFilter::default()).expect("notes");
     assert_eq!(notes.len(), 1);
-    assert_ne!(notes[0].id, second_id);
+    assert_eq!(notes[0].id, second_id);
     assert_eq!(
         engine.get_note(notes[0].id).expect("restored").body.trim(),
         "later"

@@ -88,13 +88,6 @@ pub enum PrimaryAfterConflict {
         /// Updated HLC (`> max(local, remote)`).
         hlc: Hlc,
     },
-    /// Record tombstone for `orig_id` while saving edited text into `conflict_copy`.
-    DeleteOriginal {
-        /// Winning delete HLC.
-        hlc: Hlc,
-        /// Revision seen by the device that deleted this note.
-        deleted_hash: Option<[u8; 32]>,
-    },
 }
 
 /// Conflict copy generated on overlapping public `.md`, locked private `.md.enc`,
@@ -386,7 +379,8 @@ pub fn reconcile_note(
                         return Ok(ReconcileOutcome::PushLocal);
                     }
                 }
-                let update_base = if !l_meta.kind.is_attachment() && l_meta.base_snapshot.is_none()
+                let update_base = if !l_meta.kind.is_attachment()
+                    && local_base_hash != Some(l_meta.content_hash)
                 {
                     l_bytes.map(ToOwned::to_owned)
                 } else {
@@ -443,69 +437,30 @@ pub fn reconcile_note(
                 return Ok(ReconcileOutcome::PushLocal);
             }
 
-            // 3. Local deleted vs Remote alive (Edit vs Delete)
+            // 3. Local deleted vs Remote alive -> strict latest-HLC-wins (LWW).
+            // Preserves one NoteId per note (never spawning duplicate UUIDv4 copies). When a
+            // newer delete supersedes an offline remote edit, the remote peer still backs up
+            // its local copy into `.aeronote/trash/`.
             if l_meta.is_deleted && !r_meta.is_deleted {
-                let remote_bytes = r_bytes.ok_or_else(|| {
-                    DomainError::SyncFailure(format!("missing remote bytes for {}", r_meta.id))
-                })?;
-                // Only an exact match proves the deleting device saw this version.
-                if local_base_hash == Some(r_meta.content_hash) && l_meta.hlc >= r_meta.hlc {
-                    return Ok(ReconcileOutcome::PushLocal);
-                }
                 if r_meta.hlc > l_meta.hlc {
-                    // Newer edit wins over older delete!
+                    let remote_bytes = r_bytes.ok_or_else(|| {
+                        DomainError::SyncFailure(format!("missing remote bytes for {}", r_meta.id))
+                    })?;
                     return Ok(ReconcileOutcome::AcceptRemoteFile {
                         filename: r_meta.filename.clone(),
                         bytes: remote_bytes.to_vec(),
                         hlc: r_meta.hlc,
                     });
                 }
-                // Strictly newer delete vs un-synced remote edit: preserve edited text as an
-                // independent note (for public notes) or encrypted sibling (for locked private notes).
-                let copy = build_independent_or_private_copy(
-                    r_meta,
-                    remote_bytes,
-                    remote_peer_name,
-                    next_hlc,
-                    codec,
-                )?;
-                return Ok(ReconcileOutcome::ConflictPreserved {
-                    primary: PrimaryAfterConflict::DeleteOriginal {
-                        hlc: l_meta.hlc,
-                        deleted_hash: local_base_hash,
-                    },
-                    conflict_copy: copy,
-                });
+                return Ok(ReconcileOutcome::PushLocal);
             }
 
-            // 4. Local alive vs Remote deleted (Edit vs Delete)
+            // 4. Local alive vs Remote deleted -> strict latest-HLC-wins (LWW).
             if !l_meta.is_deleted && r_meta.is_deleted {
-                let local_bytes = l_bytes.ok_or_else(|| {
-                    DomainError::SyncFailure(format!("missing local bytes for {}", l_meta.id))
-                })?;
-                // Only an exact match proves the deleting device saw this version.
-                if remote_base_hash == Some(l_meta.content_hash) && r_meta.hlc >= l_meta.hlc {
-                    return Ok(ReconcileOutcome::AcceptRemoteDelete { hlc: r_meta.hlc });
-                }
                 if l_meta.hlc > r_meta.hlc {
-                    // Newer local edit wins over older remote delete!
                     return Ok(ReconcileOutcome::PushLocal);
                 }
-                // Strictly newer remote delete vs unsynced local edit: preserve local edit cleanly!
-                let copy = build_independent_or_private_copy(
-                    l_meta,
-                    local_bytes,
-                    local_device_name,
-                    next_hlc,
-                    codec,
-                )?;
-                return Ok(ReconcileOutcome::ConflictPreserved {
-                    primary: PrimaryAfterConflict::DeleteOriginal {
-                        hlc: r_meta.hlc,
-                        deleted_hash: remote_base_hash,
-                    },
-                    conflict_copy: copy,
-                });
+                return Ok(ReconcileOutcome::AcceptRemoteDelete { hlc: r_meta.hlc });
             }
 
             // 5. Both alive with different content_hash: causal fast-forward checks!
@@ -814,34 +769,6 @@ fn build_independent_public_copy(
         hlc,
         conflict_of: None,
     })
-}
-
-fn build_independent_or_private_copy(
-    rival_meta: &SyncEntry,
-    rival_bytes: &[u8],
-    peer_name: &str,
-    hlc: Hlc,
-    codec: &dyn PublicDocCodec,
-) -> DomainResult<ConflictCopySpec> {
-    match rival_meta.kind {
-        NoteKind::PublicMd => build_independent_public_copy(rival_meta, rival_bytes, hlc, codec),
-        NoteKind::PrivateEnc => {
-            let rival_hash = *blake3::hash(rival_bytes).as_bytes();
-            let conflict_id = deterministic_conflict_note_id(rival_meta.id, &rival_hash);
-            let filename = private_conflict_filename(rival_meta.id, peer_name, conflict_id);
-            Ok(ConflictCopySpec {
-                id: conflict_id,
-                kind: NoteKind::PrivateEnc,
-                filename,
-                bytes: rival_bytes.to_vec(),
-                hlc,
-                conflict_of: None,
-            })
-        }
-        NoteKind::PublicAttachment | NoteKind::PrivateAttachment => Err(DomainError::SyncFailure(
-            "attachments never produce conflict copies".to_owned(),
-        )),
-    }
 }
 
 /// Garbage-collects tombstones older than `TOMBSTONE_RETENTION_DAYS` (90 days).

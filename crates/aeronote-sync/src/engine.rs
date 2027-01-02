@@ -1092,30 +1092,6 @@ impl LanSyncNode {
                             ));
                             filename
                         }
-                        PrimaryAfterConflict::DeleteOriginal { hlc, deleted_hash } => {
-                            self.host.apply_synced_delete(
-                                id,
-                                orig_kind,
-                                &orig_filename,
-                                hlc,
-                                deleted_hash,
-                                Some(target_peer_id),
-                            )?;
-                            pushes.push((
-                                ManifestItem {
-                                    id,
-                                    kind: orig_kind,
-                                    filename: orig_filename.clone(),
-                                    content_hash: [0u8; 32],
-                                    hlc,
-                                    is_deleted: true,
-                                    base_hash: deleted_hash,
-                                },
-                                None,
-                                None,
-                            ));
-                            orig_filename
-                        }
                     };
 
                     if conflict_copy.conflict_of.is_some() {
@@ -1572,27 +1548,26 @@ impl LanSyncNode {
             remote_manifest.insert(item.id, item);
         }
 
-        let local_entries = self.host.list_sync_entries()?;
-        let sent_manifest: HashMap<NoteId, SyncEntry> =
-            local_entries.iter().cloned().map(|e| (e.id, e)).collect();
+        let mut local_entries = self.host.list_sync_entries()?;
 
-        // Populate missing `base_snapshot` immediately for NoOp-converged entries so future
-        // sequential edits fast-forward cleanly regardless of which peer initiates!
-        for local in &local_entries {
+        // Populate missing or stale `base_snapshot` immediately for NoOp-converged entries so
+        // future sequential edits fast-forward cleanly regardless of which peer initiates!
+        for local in &mut local_entries {
             if !local.is_deleted
                 && !local.kind.is_attachment()
-                && local.base_snapshot.is_none()
+                && snapshot_hash(local) != Some(local.content_hash)
                 && let Some(remote) = remote_manifest.get(&local.id)
                 && !remote.is_deleted
                 && remote.content_hash == local.content_hash
                 && let Ok(bytes) = self.host.read_file_bytes(&local.filename)
                 && *blake3::hash(&bytes).as_bytes() == local.content_hash
             {
-                let mut updated = local.clone();
-                updated.base_snapshot = Some(bytes);
-                let _ = self.host.update_sync_meta(&updated);
+                local.base_snapshot = Some(bytes);
+                let _ = self.host.update_sync_meta(local);
             }
         }
+        let sent_manifest: HashMap<NoteId, SyncEntry> =
+            local_entries.iter().cloned().map(|e| (e.id, e)).collect();
 
         let resp = ManifestResponse {
             protocol_version: SYNC_PROTOCOL_VERSION,
@@ -1954,17 +1929,6 @@ impl LanSyncNode {
                             Some(remote_peer_id),
                         )?;
                         filename
-                    }
-                    PrimaryAfterConflict::DeleteOriginal { hlc, deleted_hash } => {
-                        self.host.apply_synced_delete(
-                            item.id,
-                            item.kind,
-                            &orig_filename,
-                            hlc,
-                            deleted_hash,
-                            None,
-                        )?;
-                        orig_filename
                     }
                 };
                 if conflict_copy.conflict_of.is_some() {

@@ -62,7 +62,7 @@ fn trash_keeps_private_notes_locked_and_restores_without_overwriting() {
     let new = engine.create_note(note("Test", "other\n")).expect("new");
     for (entry, deleted) in keys {
         let id = engine.restore_trash(&entry.key).expect("restore");
-        assert_ne!(id, deleted, "restored note must escape the old tombstone");
+        assert_eq!(id, deleted, "restoring a deleted note preserves its NoteId");
         let restored = engine.get_note(id).expect("restored");
         assert_eq!(restored.is_private(), entry.private);
         assert_eq!(restored.body, "recover me\n");

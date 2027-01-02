@@ -105,12 +105,23 @@ impl AeroNoteEngine {
         Ok(items)
     }
 
-    /// Restore as a new note so old offline tombstones cannot delete the restored copy.
+    /// Restores a trashed note under its original `NoteId` (with a strictly newer HLC) so
+    /// Undo and Trash Restore preserve note identity across paired devices without spawning
+    /// duplicate copies. Falls back to a fresh `NoteId` only if another live note already
+    /// occupies the original ID.
     pub fn restore_trash(&self, key: &str) -> DomainResult<NoteId> {
         let _write = self.inner.writes.lock();
         let mut note = self.trashed_note(key)?;
-        note.frontmatter.id = NoteId::new_v7();
-        note.frontmatter.updated_at = Utc::now();
+        let orig_id = note.frontmatter.id;
+        let id_in_use = match self.get_note(orig_id) {
+            Ok(_) | Err(DomainError::VaultLocked) => true,
+            Err(DomainError::NoteNotFound(_)) => false,
+            Err(err) => return Err(err),
+        };
+        if id_in_use {
+            note.frontmatter.id = NoteId::new_v7();
+        }
+        note.frontmatter.updated_at = crate::engine::now_whole_secs();
         note.frontmatter.conflict_of = None;
         self.persist_note(&mut note)?;
         self.emit(EngineEvent::NoteCreated { id: note.id() });

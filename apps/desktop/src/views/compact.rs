@@ -18,9 +18,9 @@ use crate::store::{
 use crate::theme::{FONT_BRAND, FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::autoscroll::{self, MiddleScroll, MiddleScrollHost, ScrollContext};
 use crate::views::motion::{
-    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, NoteCard,
-    SearchBarColors, SmoothScroll, Transition, TypingMotion, entrance, install_editor_scrollbar,
-    reveal,
+    EditorScrollBridge, EditorWheel, ExpressiveIconToggle, ExpressiveSearchBar, FlipAxis, FlipKey,
+    FlipLayout, NoteCard, SearchBarColors, SmoothScroll, Transition, TypingMotion, entrance,
+    install_editor_scrollbar, reveal,
 };
 use crate::views::panels::{
     render_active_dialog, render_mcp_panel, render_settings_panel, render_sync_panel,
@@ -62,6 +62,7 @@ pub struct CompactView {
     synced_dialog_open_nonce: u64,
     synced_dialog_close_nonce: u64,
     lock_expand: Transition,
+    flip: FlipLayout,
     fmt_text_open: bool,
     has_been_activated: bool,
     _subscriptions: Vec<Subscription>,
@@ -288,6 +289,7 @@ impl CompactView {
             synced_dialog_open_nonce: dialog_open_nonce,
             synced_dialog_close_nonce: dialog_close_nonce,
             lock_expand: Transition::default(),
+            flip: FlipLayout::new(),
             fmt_text_open: false,
             has_been_activated: initial_active,
             store,
@@ -897,7 +899,7 @@ impl CompactView {
             ))
             .child(icon_btn_tip(
                 "compact-close-btn",
-                "close",
+                "minus",
                 "Hide popover (Esc)",
                 34.0,
                 16.0,
@@ -931,41 +933,49 @@ impl CompactView {
         let store_multi = self.store.clone();
 
         // Fixed 42px action/search slot: swaps cleanly in-place with bulk actions (ZERO layout shift!)
-        let search_or_bulk: AnyElement = if multi_mode {
-            render_bulk_bar(&self.store, theme, true, cx)
-        } else {
-            ExpressiveSearchBar {
-                id: gpui::ElementId::from("compact-search"),
-                debug_selector: Some("compact-search-pill"),
-                input: self.search_input.clone(),
-                store: self.store.clone(),
-                height: 42.0,
-                pad_x: 14.0,
-                icon_size: 17.0,
-                focused: search_focused,
-                has_query: query_non_empty,
-                shortcut_hint: None,
-                clear_id: "compact-clear-search",
-                on_clear: Rc::new(move |_, _, cx| {
-                    store_clear_q.update(cx, |s, cx| s.set_search_query(String::new(), cx));
-                }),
-                colors: SearchBarColors {
-                    idle_bg: theme.soft,
-                    hover_bg: mix_hsla(theme.soft, theme.select, 0.34),
-                    focus_bg: theme.surface,
-                    query_bg: mix_hsla(theme.soft, theme.select, 0.48),
-                    idle_border: theme.line.opacity(0.0),
-                    hover_border: theme.line,
-                    focus_border: theme.accent,
-                    query_border: mix_hsla(theme.line, theme.accent, 0.55),
-                    muted_fg: theme.muted,
-                    accent_fg: theme.accent,
-                    hint_bg: theme.panel,
-                    clear_hover_bg: theme.hover,
-                },
-            }
-            .into_any_element()
-        };
+        let search_or_bulk: AnyElement = div()
+            .w_full()
+            .child(if multi_mode {
+                render_bulk_bar(&self.store, theme, true, cx)
+            } else {
+                ExpressiveSearchBar {
+                    id: gpui::ElementId::from("compact-search"),
+                    debug_selector: Some("compact-search-pill"),
+                    input: self.search_input.clone(),
+                    store: self.store.clone(),
+                    height: 42.0,
+                    pad_x: 14.0,
+                    icon_size: 17.0,
+                    focused: search_focused,
+                    has_query: query_non_empty,
+                    shortcut_hint: None,
+                    clear_id: "compact-clear-search",
+                    on_clear: Rc::new(move |_, _, cx| {
+                        store_clear_q.update(cx, |s, cx| s.set_search_query(String::new(), cx));
+                    }),
+                    colors: SearchBarColors {
+                        idle_bg: theme.soft,
+                        hover_bg: mix_hsla(theme.soft, theme.select, 0.34),
+                        focus_bg: theme.surface,
+                        query_bg: mix_hsla(theme.soft, theme.select, 0.48),
+                        idle_border: theme.line.opacity(0.0),
+                        hover_border: theme.line,
+                        focus_border: theme.accent,
+                        query_border: mix_hsla(theme.line, theme.accent, 0.55),
+                        muted_fg: theme.muted,
+                        accent_fg: theme.accent,
+                        hint_bg: theme.panel,
+                        clear_hover_bg: theme.hover,
+                    },
+                }
+                .into_any_element()
+            })
+            .with_animation(
+                ("compact-bar-mode", usize::from(multi_mode)),
+                entrance(160),
+                Styled::opacity,
+            )
+            .into_any_element();
 
         // Collection navigation and list actions.
         let tag_label = active_tag
@@ -1040,7 +1050,35 @@ impl CompactView {
                 }),
             });
 
-        // Grouped note cards (Pinned / Recent or Completed)
+        // Grouped note cards (Pinned / Recent or Completed) with same-frame FLIP motion
+        let (pinned, others): (Vec<NoteSummary>, Vec<NoteSummary>) = if tab == NoteTab::Archive {
+            (Vec::new(), notes.clone())
+        } else {
+            (
+                notes.iter().filter(|n| n.pinned).cloned().collect(),
+                notes.iter().filter(|n| !n.pinned).cloned().collect(),
+            )
+        };
+        let show_recent_hdr = tab == NoteTab::Active && !pinned.is_empty() && !others.is_empty();
+        let mut active_keys = Vec::with_capacity(notes.len() + 2);
+        if !pinned.is_empty() {
+            active_keys.push(FlipKey::Section(0));
+            active_keys.extend(pinned.iter().map(|n| FlipKey::Note(n.id)));
+        }
+        if show_recent_hdr {
+            active_keys.push(FlipKey::Section(1));
+        }
+        active_keys.extend(others.iter().map(|n| FlipKey::Note(n.id)));
+
+        let reduce_motion = cx.reduce_motion();
+        let scope_key = FlipLayout::scope_key(
+            state.in_vault,
+            tab as usize,
+            &state.search_query,
+            active_tag.as_deref(),
+        );
+        self.flip.prepare(scope_key, 0, &active_keys, reduce_motion);
+
         let mut list_content = div()
             .debug_selector(|| "compact-feed".to_owned())
             .w_full()
@@ -1050,32 +1088,43 @@ impl CompactView {
             .pb(px(76.0));
 
         if !notes.is_empty() {
-            let (pinned, others): (Vec<NoteSummary>, Vec<NoteSummary>) = if tab == NoteTab::Archive
-            {
-                (Vec::new(), notes.clone())
-            } else {
-                (
-                    notes.iter().filter(|n| n.pinned).cloned().collect(),
-                    notes.iter().filter(|n| !n.pinned).cloned().collect(),
-                )
-            };
-
             if !pinned.is_empty() {
-                list_content = list_content.child(group_header("pin", "Pinned", theme));
-                for (i, note) in pinned.into_iter().enumerate() {
+                let hdr_key = FlipKey::Section(0);
+                let hdr_opacity = self.flip.insert_opacity(hdr_key, window, reduce_motion);
+                let hdr = div()
+                    .w_full()
+                    .opacity(hdr_opacity)
+                    .child(group_header("pin", "Pinned", theme))
+                    .into_any_element();
+                list_content = list_content.child(self.flip.wrap(hdr_key, FlipAxis::Vertical, hdr));
+                for note in pinned {
                     let is_sel = bulk_selected.contains(&note.id);
+                    let key = FlipKey::Note(note.id);
+                    let opacity = self.flip.insert_opacity(key, window, reduce_motion);
+                    let card = self.render_note_card(note, is_sel, opacity, theme);
                     list_content =
-                        list_content.child(self.render_note_card(note, i, is_sel, theme));
+                        list_content.child(self.flip.wrap(key, FlipAxis::Vertical, card));
                 }
             }
             if !others.is_empty() {
-                if tab == NoteTab::Active && notes.iter().any(|n| n.pinned) {
-                    list_content = list_content.child(group_header("clock", "Recent", theme));
-                }
-                for (i, note) in others.into_iter().enumerate() {
-                    let is_sel = bulk_selected.contains(&note.id);
+                if show_recent_hdr {
+                    let hdr_key = FlipKey::Section(1);
+                    let hdr_opacity = self.flip.insert_opacity(hdr_key, window, reduce_motion);
+                    let hdr = div()
+                        .w_full()
+                        .opacity(hdr_opacity)
+                        .child(group_header("clock", "Recent", theme))
+                        .into_any_element();
                     list_content =
-                        list_content.child(self.render_note_card(note, 10_000 + i, is_sel, theme));
+                        list_content.child(self.flip.wrap(hdr_key, FlipAxis::Vertical, hdr));
+                }
+                for note in others {
+                    let is_sel = bulk_selected.contains(&note.id);
+                    let key = FlipKey::Note(note.id);
+                    let opacity = self.flip.insert_opacity(key, window, reduce_motion);
+                    let card = self.render_note_card(note, is_sel, opacity, theme);
+                    list_content =
+                        list_content.child(self.flip.wrap(key, FlipAxis::Vertical, card));
                 }
             }
         }
@@ -1135,8 +1184,8 @@ impl CompactView {
     fn render_note_card(
         &self,
         note: NoteSummary,
-        card_key: usize,
         is_selected: bool,
+        opacity: f32,
         theme: &OrbitTheme,
     ) -> AnyElement {
         let archived_card = note.done;
@@ -1254,8 +1303,9 @@ impl CompactView {
         }
 
         div()
-            .id(("compact-note-card", card_key))
+            .id(("compact-note-card", FlipLayout::note_key(note_id)))
             .w_full()
+            .opacity(opacity)
             .px(px(14.0))
             .py(px(12.0))
             .bg(tile_bg)
@@ -1508,7 +1558,7 @@ impl CompactView {
                     ))
                     .child(icon_btn_tip(
                         "compact-ed-close",
-                        "close",
+                        "minus",
                         "Hide popover",
                         32.0,
                         15.0,
@@ -2107,10 +2157,7 @@ impl Render for CompactView {
                 playback,
             ))
             .when_some(fab, ParentElement::child)
-            .when_some(
-                render_toast(&self.store, &theme, true, cx),
-                ParentElement::child,
-            )
+            .child(render_toast(&self.store, &theme, true, cx))
             .when_some(
                 render_active_dialog(
                     &self.store,

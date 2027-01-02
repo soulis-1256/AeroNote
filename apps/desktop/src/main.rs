@@ -249,11 +249,12 @@ fn run_desktop_gui(
 
     let engine_shutdown = engine.clone();
 
-    // Ensure host OS startup registration matches persisted `start_on_startup` preference.
-    if let Ok(settings) = engine.settings()
-        && let Err(err) = autostart::sync_startup_registration(settings.start_on_startup)
-    {
-        warn!("failed to synchronize startup autostart registration: {err}");
+    // Ensure host OS startup registration and Hyprland expanded-window pin preference match settings.
+    if let Ok(settings) = engine.settings() {
+        hyprland::set_expanded_pinned_preference(settings.pin_expanded_window);
+        if let Err(err) = autostart::sync_startup_registration(settings.start_on_startup) {
+            warn!("failed to synchronize startup autostart registration: {err}");
+        }
     }
 
     // Install and watch Hyprland 0.55+/0.57+ dynamic floating/tray-popover Lua window rules.
@@ -399,7 +400,7 @@ mod tests {
         let all = OrbitAssets.list("icons").expect("list icons");
         assert!(all.len() >= 55);
         for name in [
-            "grid", "lock", "unlock", "wifi", "mcp", "settings", "expand", "collapse",
+            "grid", "lock", "unlock", "wifi", "mcp", "settings", "expand", "collapse", "minus",
         ] {
             let path = format!("icons/{name}.svg");
             let bytes = OrbitAssets
@@ -2655,7 +2656,7 @@ mod tests {
             s.handle_async_event(AsyncUiEvent::Toast("Synced".into()), cx);
             s.undo_last_action(cx);
             assert_eq!(s.notes.len(), 2);
-            assert!(s.notes.iter().any(|n| n.title == "First" && n.id != first));
+            assert!(s.notes.iter().any(|n| n.title == "First" && n.id == first));
             assert!(s.notes.iter().any(|n| n.id == new));
         });
         engine.shutdown();
@@ -2877,6 +2878,85 @@ mod tests {
                 );
             }
         }
+        engine.shutdown();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn expanded_edit_toast_clears_formatting_toolbar_and_pin_setting_persists(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let engine = test_engine(dir.path());
+        engine
+            .create_note(CreateNoteRequest {
+                title: "Draft".into(),
+                content: "Body text".into(),
+                tags: vec![],
+                private: false,
+                done: false,
+                pinned: false,
+            })
+            .expect("seed note");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            sync_gpui_component_theme(true, cx);
+        });
+        let store = cx.new(|_| AppStore::new(engine.clone(), rt.handle().clone(), tx));
+        store.update(cx, |s, cx| {
+            s.set_window_is_compact(false);
+            s.set_editor_mode(EditorViewMode::Edit, cx);
+            s.show_toast("Saved", cx);
+            assert!(!s.settings.pin_expanded_window);
+            s.toggle_pin_expanded_window(cx);
+            assert!(s.settings.pin_expanded_window);
+        });
+        assert!(engine.settings().expect("settings").pin_expanded_window);
+
+        let handle = cx.open_window(size(px(EXPANDED_WIDTH), px(EXPANDED_HEIGHT)), |w, cx| {
+            let view = cx.new(|cx| ExpandedView::new(store.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        for _ in 0..20 {
+            view.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            view.update(gpui::Window::simulate_next_frame);
+            view.run_until_parked();
+        }
+        let toast_edit = view
+            .debug_bounds("orbit-toast-pill")
+            .expect("toast bounds in edit mode");
+        let toolbar = view
+            .debug_bounds("expanded-format-strip")
+            .expect("formatting toolbar bounds");
+        assert!(
+            toast_edit.bottom() <= toolbar.top(),
+            "toast {toast_edit:?} should sit above toolbar {toolbar:?}"
+        );
+
+        store.update(&mut view, |s, cx| {
+            s.set_editor_mode(EditorViewMode::Preview, cx);
+            s.show_toast("Preview toast", cx);
+        });
+        for _ in 0..20 {
+            view.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            view.update(gpui::Window::simulate_next_frame);
+            view.run_until_parked();
+        }
+        let toast_preview = view
+            .debug_bounds("orbit-toast-pill")
+            .expect("toast bounds in preview mode");
+        assert!(
+            toast_preview.bottom() > toast_edit.bottom(),
+            "preview toast {toast_preview:?} should return near bottom edge below edit toast {toast_edit:?}"
+        );
         engine.shutdown();
     }
 }

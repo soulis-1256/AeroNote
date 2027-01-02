@@ -56,6 +56,7 @@ mod tests {
         paired: Mutex<HashSet<PeerId>>,
         entries: Mutex<HashMap<NoteId, SyncEntry>>,
         files: Mutex<HashMap<String, Vec<u8>>>,
+        trashed: Mutex<Vec<Vec<u8>>>,
         conflicts: Mutex<Vec<ConflictRecord>>,
     }
 
@@ -68,6 +69,7 @@ mod tests {
                 paired: Mutex::new(HashSet::new()),
                 entries: Mutex::new(HashMap::new()),
                 files: Mutex::new(HashMap::new()),
+                trashed: Mutex::new(Vec::new()),
                 conflicts: Mutex::new(Vec::new()),
             })
         }
@@ -158,10 +160,14 @@ mod tests {
                 entry.is_deleted = true;
                 entry.content_hash = [0u8; 32];
                 entry.hlc = hlc;
-                if deleted_bytes.is_some() {
+                if entry.base_snapshot.is_none() && deleted_bytes.is_some() {
                     entry.base_snapshot = deleted_bytes;
                 }
             }
+        }
+
+        fn all_trashed_bytes(&self) -> Vec<Vec<u8>> {
+            self.trashed.lock().expect("lock").clone()
         }
 
         fn state_fingerprint(&self) -> Vec<(NoteId, Option<[u8; 32]>)> {
@@ -350,6 +356,9 @@ mod tests {
             _source_peer: Option<&PeerId>,
         ) -> DomainResult<()> {
             let deleted_bytes = self.files.lock().expect("lock").remove(filename);
+            if let Some(ref bytes) = deleted_bytes {
+                self.trashed.lock().expect("lock").push(bytes.clone());
+            }
             let mut entries = self.entries.lock().expect("lock");
             let prev_base = entries.get(&id).and_then(|e| e.base_snapshot.clone());
             entries.insert(
@@ -361,7 +370,7 @@ mod tests {
                     content_hash: deleted_hash.unwrap_or_default(),
                     hlc,
                     is_deleted: true,
-                    base_snapshot: deleted_bytes.or(prev_base),
+                    base_snapshot: prev_base.or(deleted_bytes),
                 },
             );
             Ok(())
@@ -601,26 +610,6 @@ mod tests {
                                 None,
                             )
                             .expect("accept b");
-                        }
-                        PrimaryAfterConflict::DeleteOriginal { hlc, deleted_hash } => {
-                            a.apply_synced_delete(
-                                id,
-                                orig_kind,
-                                &orig_filename,
-                                hlc,
-                                deleted_hash,
-                                None,
-                            )
-                            .expect("del a");
-                            b.apply_synced_delete(
-                                id,
-                                orig_kind,
-                                &orig_filename,
-                                hlc,
-                                deleted_hash,
-                                None,
-                            )
-                            .expect("del b");
                         }
                     }
                 }
@@ -920,8 +909,17 @@ mod tests {
             prop_assert_eq!(&b0, &b1);
             prop_assert_eq!(&b1, &b2);
 
-            // Convergence alone would still pass if every peer dropped the same edit.
-            let actual: HashSet<_> = b0.iter()
+            // Convergence alone would still pass if every peer silently dropped an edit.
+            // Under strict LWW edit-vs-delete, every un-overwritten edit survives either in
+            // the converged live vault or in the local Trash backup of the peer whose edit
+            // was superseded by a strictly newer delete.
+            let trashed: Vec<Vec<u8>> = peers
+                .iter()
+                .flat_map(|p| p.all_trashed_bytes())
+                .collect();
+            let actual: HashSet<_> = b0
+                .iter()
+                .chain(trashed.iter())
                 .flat_map(|bytes| std::str::from_utf8(bytes).expect("test data").lines())
                 .collect();
             for marker in expected {

@@ -135,6 +135,7 @@ pub enum ToastAction {
 /// Transient Orbit toast notification state.
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
+    pub id: u64,
     pub message: String,
     pub shown_at: Instant,
     pub duration: Duration,
@@ -377,6 +378,7 @@ pub struct AppStore {
     pub inline_conflict: Option<InlineConflictState>,
     pub window_is_compact: bool,
     pub toast: Option<ToastNotice>,
+    toast_seq: u64,
     copied_code_block: Option<(NoteId, usize, Instant)>,
     pub file_dialog_open: bool,
     file_dialog_closed_at: Option<Instant>,
@@ -497,6 +499,7 @@ impl AppStore {
             inline_conflict: None,
             window_is_compact: initial_compact,
             toast: None,
+            toast_seq: 0,
             copied_code_block: None,
             file_dialog_open: false,
             file_dialog_closed_at: None,
@@ -647,6 +650,17 @@ impl AppStore {
         self.open_dialog(ActiveDialog::ImageContextMenu { pos, path, alt }, cx);
     }
 
+    fn set_toast(&mut self, message: String, duration: Duration, action: Option<ToastAction>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.toast = Some(ToastNotice {
+            id: self.toast_seq,
+            message,
+            shown_at: Instant::now(),
+            duration,
+            action,
+        });
+    }
+
     /// Displays a transient Orbit toast notification.
     pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         if self.toast.as_ref().is_some_and(|t| {
@@ -655,12 +669,7 @@ impl AppStore {
             cx.notify();
             return;
         }
-        self.toast = Some(ToastNotice {
-            message: msg.into(),
-            shown_at: Instant::now(),
-            duration: Duration::from_millis(2600),
-            action: None,
-        });
+        self.set_toast(msg.into(), Duration::from_millis(2600), None);
         cx.notify();
     }
 
@@ -671,15 +680,14 @@ impl AppStore {
         folder: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        self.toast = Some(ToastNotice {
-            message: msg.into(),
-            shown_at: Instant::now(),
-            duration: Duration::from_millis(4800),
-            action: Some(ToastAction::OpenFolder {
+        self.set_toast(
+            msg.into(),
+            Duration::from_millis(4800),
+            Some(ToastAction::OpenFolder {
                 label: "Open folder".to_owned(),
                 path: folder,
             }),
-        });
+        );
         cx.notify();
     }
 
@@ -749,12 +757,11 @@ impl AppStore {
                 self.leave_private_view();
                 self.reload_notes_sync();
                 self.select_first_visible_note_if_missing();
-                self.toast = Some(ToastNotice {
-                    message: "Private notes locked".to_owned(),
-                    shown_at: Instant::now(),
-                    duration: Duration::from_millis(2600),
-                    action: None,
-                });
+                self.set_toast(
+                    "Private notes locked".to_owned(),
+                    Duration::from_millis(2600),
+                    None,
+                );
             }
             refresh_tray_menu(cx);
             changed = true;
@@ -1917,12 +1924,11 @@ impl AppStore {
         if receipt.skipped > 0 {
             let _ = write!(message, " · {} skipped", receipt.skipped);
         }
-        self.toast = Some(ToastNotice {
+        self.set_toast(
             message,
-            shown_at: Instant::now(),
-            duration: Duration::from_secs(8),
-            action: (count > 0).then_some(ToastAction::Undo(receipt)),
-        });
+            Duration::from_secs(8),
+            (count > 0).then_some(ToastAction::Undo(receipt)),
+        );
         cx.notify();
     }
 
@@ -3371,6 +3377,18 @@ impl AppStore {
         if let Ok(updated) = self.engine.update_settings(|s| s.hide_on_blur = next) {
             self.settings = updated;
         }
+        cx.notify();
+    }
+
+    pub fn toggle_pin_expanded_window(&mut self, cx: &mut Context<Self>) {
+        let next = !self.settings.pin_expanded_window;
+        if let Ok(updated) = self
+            .engine
+            .update_settings(|s| s.pin_expanded_window = next)
+        {
+            self.settings = updated;
+        }
+        crate::hyprland::apply_expanded_pinned_async(next, &self.tokio);
         cx.notify();
     }
 

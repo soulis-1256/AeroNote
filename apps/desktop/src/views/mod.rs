@@ -8,6 +8,7 @@ pub mod tooltip;
 
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::time::Instant;
 
 use aeronote_domain::NoteId;
 use aeronote_sync::{InlineConflictSegment, QrMatrix};
@@ -15,7 +16,7 @@ use gpui::{
     AnimationExt, AnyElement, App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem,
     CursorStyle, Div, ElementId, Entity, ExternalPaths, Focusable, FontStyle, FontWeight,
     HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    PathPromptOptions, ResizeEdge, SharedString, SpringAnimation, SpringConfig,
+    PathPromptOptions, RenderOnce, ResizeEdge, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledImage, Subscription, Window, div,
     img, prelude::FluentBuilder as _, px, svg,
 };
@@ -30,7 +31,7 @@ use crate::markdown::{
 };
 use crate::store::{
     ActiveDialog, AppStore, EditorViewMode, InlineConflictState, NavDestination, NoteTab,
-    ToastAction, format_byte_size,
+    ToastAction, ToastNotice, format_byte_size,
 };
 use crate::theme::{FONT_DISPLAY, FONT_MONO, OrbitTheme, mix_hsla};
 use crate::views::tooltip::OrbitTooltipExt as _;
@@ -2859,10 +2860,7 @@ fn resolver(
             .when(!compact, |el| {
                 el.child(render_resolve_conflict_bar(store, &theme))
             })
-            .when_some(
-                render_toast(store, &theme, compact, cx),
-                ParentElement::child,
-            )
+            .child(render_toast(store, &theme, compact, cx))
             .into_any_element(),
     )
 }
@@ -3088,91 +3086,238 @@ pub fn render_qr_matrix(matrix: &QrMatrix, target_px: f32) -> AnyElement {
     grid.into_any_element()
 }
 
-/// Renders the transient Orbit toast notification centered along the bottom edge.
+#[derive(Default)]
+struct ToastMotionState {
+    last_shown: Option<(ToastNotice, f32)>,
+    exiting: Option<(ToastNotice, f32, Instant)>,
+}
+
+#[derive(IntoElement)]
+struct OrbitToastHost {
+    store: Entity<AppStore>,
+    theme: OrbitTheme,
+    compact: bool,
+    bottom: f32,
+    active: Option<ToastNotice>,
+}
+
+impl RenderOnce for OrbitToastHost {
+    #[allow(clippy::too_many_lines)]
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const EXIT_SECS: f32 = 0.16;
+
+        let motion_state = window.use_keyed_state(
+            if self.compact {
+                "orbit-toast-host-compact"
+            } else {
+                "orbit-toast-host-expanded"
+            },
+            cx,
+            |_, _| ToastMotionState::default(),
+        );
+
+        let reduce_motion = cx.reduce_motion();
+        let exiting_snapshot = motion_state.update(cx, |st, _| {
+            if let Some(ref cur) = self.active {
+                st.last_shown = Some((cur.clone(), self.bottom));
+                st.exiting = None;
+                None
+            } else {
+                if let Some((prev, prev_bottom)) = st.last_shown.take()
+                    && !reduce_motion
+                {
+                    st.exiting = Some((prev, prev_bottom, Instant::now()));
+                }
+                if let Some((ref old, old_bottom, started)) = st.exiting {
+                    let progress = (started.elapsed().as_secs_f32() / EXIT_SECS).clamp(0.0, 1.0);
+                    if progress >= 1.0 || reduce_motion {
+                        st.exiting = None;
+                        None
+                    } else {
+                        Some((old.clone(), old_bottom, progress))
+                    }
+                } else {
+                    None
+                }
+            }
+        });
+
+        let theme = self.theme;
+        let max_w = if self.compact { 352.0 } else { 480.0 };
+
+        if let Some(toast) = self.active {
+            let bottom = self.bottom;
+            let surface_hover = theme.surface.opacity(0.28);
+            let toast_id = toast.id;
+            let action_btn = toast.action.map(|action| {
+                let (label, icon) = match &action {
+                    ToastAction::OpenFolder { label, .. } => (label.clone(), "folder"),
+                    ToastAction::Undo(_) => ("Undo".to_owned(), "restore"),
+                };
+                let store_action = self.store.clone();
+                div()
+                    .id(("toast-action", toast_id))
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .rounded_full()
+                    .bg(theme.surface.opacity(0.16))
+                    .hover(move |s| s.bg(surface_hover))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.surface)
+                    .cursor_pointer()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, _, cx| {
+                        store_action.update(cx, |s, cx| match &action {
+                            ToastAction::OpenFolder { path, .. } => {
+                                s.open_exported_folder(path, cx);
+                            }
+                            ToastAction::Undo(_) => s.undo_last_action(cx),
+                        });
+                    })
+                    .child(orbit_icon(icon, 15.0, theme.surface))
+                    .child(label)
+            });
+
+            return div()
+                .absolute()
+                .bottom(px(bottom))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id(("toast-pill", toast_id))
+                        .debug_selector(|| "orbit-toast-pill".to_owned())
+                        .max_w(px(max_w))
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(14.0))
+                        .bg(theme.ink)
+                        .text_color(theme.surface)
+                        .shadow_md()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_size(px(12.5))
+                        .line_height(px(17.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_family(FONT_DISPLAY)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().min_w_0().child(toast.message))
+                        .when_some(action_btn, ParentElement::child),
+                )
+                .with_animation(
+                    ("toast-enter", toast_id),
+                    motion::entrance(210),
+                    move |el, t| el.opacity(t).bottom(px(bottom - 10.0 * (1.0 - t))),
+                )
+                .into_any_element();
+        }
+
+        if let Some((old_toast, old_bottom, progress)) = exiting_snapshot {
+            window.request_animation_frame();
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let opacity = (1.0 - eased).clamp(0.0, 1.0);
+            let action_stub = old_toast.action.map(|action| {
+                let (label, icon) = match &action {
+                    ToastAction::OpenFolder { label, .. } => (label.clone(), "folder"),
+                    ToastAction::Undo(_) => ("Undo".to_owned(), "restore"),
+                };
+                div()
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .rounded_full()
+                    .bg(theme.surface.opacity(0.16))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.surface)
+                    .child(orbit_icon(icon, 15.0, theme.surface))
+                    .child(label)
+            });
+
+            return div()
+                .absolute()
+                .bottom(px(old_bottom - 8.0 * eased))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .opacity(opacity)
+                .child(
+                    div()
+                        .max_w(px(max_w))
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(14.0))
+                        .bg(theme.ink)
+                        .text_color(theme.surface)
+                        .shadow_md()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_size(px(12.5))
+                        .line_height(px(17.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_family(FONT_DISPLAY)
+                        .child(div().min_w_0().child(old_toast.message))
+                        .when_some(action_stub, ParentElement::child),
+                )
+                .into_any_element();
+        }
+
+        div().into_any_element()
+    }
+}
+
+/// Renders the transient Orbit toast notification centered along the bottom edge with full
+/// pointer occlusion, smooth enter/swap/exit motion, and clearance above the Edit toolbar.
 pub fn render_toast(
     store: &Entity<AppStore>,
     theme: &OrbitTheme,
     compact: bool,
     cx: &App,
-) -> Option<AnyElement> {
+) -> AnyElement {
     let state = store.read(cx);
-    let toast = state.toast.as_ref()?.clone();
+    let active = state.toast.clone();
     let bottom =
         if (compact && state.nav == NavDestination::Notes) || state.inline_conflict.is_some() {
             72.0
+        } else if !compact
+            && state.nav == NavDestination::Notes
+            && state.editor_mode == EditorViewMode::Edit
+            && state.active_note.is_some()
+        {
+            62.0
         } else {
             16.0
         };
-    let surface_hover = theme.surface.opacity(0.28);
-    let action_btn = toast.action.map(|action| {
-        let (label, icon) = match &action {
-            ToastAction::OpenFolder { label, .. } => (label.clone(), "folder"),
-            ToastAction::Undo(_) => ("Undo".to_owned(), "restore"),
-        };
-        let store_action = store.clone();
-        div()
-            .id("toast-action")
-            .h(px(34.0))
-            .px(px(14.0))
-            .rounded_full()
-            .bg(theme.surface.opacity(0.16))
-            .hover(move |s| s.bg(surface_hover))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .flex_none()
-            .text_size(px(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.surface)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, _, cx| {
-                store_action.update(cx, |s, cx| match &action {
-                    ToastAction::OpenFolder { path, .. } => s.open_exported_folder(path, cx),
-                    ToastAction::Undo(_) => s.undo_last_action(cx),
-                });
-            })
-            .child(orbit_icon(icon, 15.0, theme.surface))
-            .child(label)
-    });
-
-    Some(
-        div()
-            .absolute()
-            .bottom(px(bottom))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .max_w(px(if compact { 352.0 } else { 480.0 }))
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .rounded(px(14.0))
-                    .bg(theme.ink)
-                    .text_color(theme.surface)
-                    .shadow_md()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .text_size(px(12.5))
-                    .line_height(px(17.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .font_family(FONT_DISPLAY)
-                    .child(div().min_w_0().child(toast.message))
-                    .when_some(action_btn, ParentElement::child),
-            )
-            .with_animation("toast-enter", motion::entrance(210), move |el, t| {
-                el.opacity(t).bottom(px(bottom - 10.0 * (1.0 - t)))
-            })
-            .into_any_element(),
-    )
+    OrbitToastHost {
+        store: store.clone(),
+        theme: *theme,
+        compact,
+        bottom,
+        active,
+    }
+    .into_any_element()
 }
 
 /// Renders invisible 8-direction client-side resize handles around the outer 6px window border
